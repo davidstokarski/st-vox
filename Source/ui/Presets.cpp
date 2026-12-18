@@ -134,7 +134,7 @@ void PresetBrowser::showMenu (int row)
     m.addItem (1, starred[(size_t) index] ? "Remove from Favorites" : "Add to Favorites");
     if (! p.isFactory)
     {
-        m.addItem (2, "Show in Finder");
+        m.addItem (2, st::platform::kShowInFileBrowser);
         m.addSeparator();
         m.addItem (3, "Move to Trash");
     }
