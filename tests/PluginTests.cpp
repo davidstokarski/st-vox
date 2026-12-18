@@ -1,0 +1,1457 @@
+// ST Vox whole-plugin tests: transparency and latency in every routing, pitch tracking and correction, formants,
+// harmonies (scale and MIDI), gate, Shape, de-esser, EQ, compressor, saturation, effects, limiter, processor stress,
+// state, locks, presets, and editor snapshots (--snapshot <dir>).
+//   --render <in.wav> <out.wav> [id=value ...]   renders a file (latency compensated)
+//   --voice <out.wav>                            writes the synthetic singer the tests use
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "Voice.h"
+#include <CoreFoundation/CoreFoundation.h>
+#include <map>
+
+using namespace stvox;
+
+int runSnapshots (int argc, char** argv);
+
+namespace
+{
+int failures = 0;
+void check (bool ok, const juce::String& what)
+{
+    if (! ok) { ++failures; std::cout << "  FAIL: " << what << "\n"; }
+}
+
+void setParam (StVoxProcessor& p, const juce::String& id, float plain)
+{
+    auto& prm = p.param (id);
+    prm.setValueNotifyingHost (prm.convertTo0to1 (plain));
+}
+
+std::unique_ptr<StVoxProcessor> makeProcessor (double sr = 48000.0, int block = 512, int ins = 2, int outs = 2)
+{
+    auto p = std::make_unique<StVoxProcessor>();
+    p->setPlayConfigDetails (ins, outs, sr, block);
+    p->prepareToPlay (sr, block);
+    return p;
+}
+
+/** Runs a buffer through the processor; returns the output with the reported latency taken off the front (same length). */
+juce::AudioBuffer<float> run (StVoxProcessor& p, const juce::AudioBuffer<float>& in, int block = 512, juce::MidiBuffer midi = {}, bool compensate = true)
+{
+    p.applyPendingChanges();
+    const int latency = compensate ? p.getLatencySamples() : 0, total = in.getNumSamples() + latency;
+    juce::AudioBuffer<float> out (2, in.getNumSamples());
+    out.clear();
+    juce::AudioBuffer<float> buf (2, block);
+    for (int pos = 0; pos < total; pos += block)
+    {
+        const int n = juce::jmin (block, total - pos);
+        buf.setSize (2, n, false, false, true);
+        buf.clear();
+        const int have = juce::jlimit (0, n, in.getNumSamples() - pos);
+        if (have > 0) for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, in, juce::jmin (c, in.getNumChannels() - 1), pos, have);
+        juce::MidiBuffer part;
+        part.addEvents (midi, pos, n, -pos);
+        p.processBlock (buf, part);
+        for (int i = 0; i < n; ++i)
+            if (const int d = pos + i - latency; d >= 0 && d < out.getNumSamples())
+                for (int c = 0; c < 2; ++c) out.setSample (c, d, buf.getSample (c, i));
+    }
+    return out;
+}
+
+float rmsDb (const juce::AudioBuffer<float>& b, int from, int to, int ch = 0)
+{
+    return juce::Decibels::gainToDecibels (b.getRMSLevel (ch, from, to - from), -200.0f);
+}
+float peakDb (const juce::AudioBuffer<float>& b, int from = 0)
+{
+    return juce::Decibels::gainToDecibels (b.getMagnitude (from, b.getNumSamples() - from), -200.0f);
+}
+/** Level of a - b relative to b. */
+float nullDb (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, int from, int to, int ch = 0)
+{
+    double e = 0.0, r = 1.0e-20;
+    for (int i = from; i < to; ++i)
+    {
+        const double d = a.getSample (ch, i) - b.getSample (ch, i);
+        e += d * d;
+        r += (double) b.getSample (ch, i) * b.getSample (ch, i);
+    }
+    return (float) (10.0 * std::log10 (e / r + 1.0e-20));
+}
+bool allFinite (const juce::AudioBuffer<float>& b)
+{
+    for (int c = 0; c < b.getNumChannels(); ++c)
+        for (int i = 0; i < b.getNumSamples(); ++i)
+            if (! std::isfinite (b.getSample (c, i))) return false;
+    return true;
+}
+
+/** Pitch of a steady stretch as a MIDI note (autocorrelation over the whole stretch, parabolic peak). */
+double noteOf (const juce::AudioBuffer<float>& b, int from, int to, double sr, double expected, int ch = 0)
+{
+    const double hz = 440.0 * std::exp2 ((expected - 69.0) / 12.0);
+    const int lo = (int) (sr / (hz * 1.35)), hi = (int) (sr / (hz / 1.35));
+    std::vector<double> r ((size_t) (hi + 2), 0.0);
+    const int n = to - from - hi - 2;
+    double top = -1.0;
+    int best = lo;
+    for (int lag = lo - 1; lag <= hi + 1; ++lag)
+    {
+        double s = 0.0, ea = 1e-20, eb = 1e-20;
+        for (int i = 0; i < n; ++i)
+        {
+            const double x = b.getSample (ch, from + i), y = b.getSample (ch, from + i + lag);
+            s += x * y; ea += x * x; eb += y * y;
+        }
+        r[(size_t) lag] = s / std::sqrt (ea * eb);
+        if (lag >= lo && lag <= hi && r[(size_t) lag] > top) { top = r[(size_t) lag]; best = lag; }
+    }
+    const double a = r[(size_t) best - 1], m = r[(size_t) best], c = r[(size_t) best + 1];
+    const double offset = 0.5 * (a - c) / (a - 2.0 * m + c);
+    return 69.0 + 12.0 * std::log2 (sr / (best + offset) / 440.0);
+}
+
+/** Energy of a frequency range in dB. */
+double bandDb (const juce::AudioBuffer<float>& b, int from, int to, double sr, double lo, double hi, int ch = 0)
+{
+    constexpr int order = 12, size = 1 << order;
+    juce::dsp::FFT fft (order);
+    std::vector<float> d ((size_t) size * 2);
+    double sum = 1.0e-20;
+    int frames = 0;
+    for (int pos = from; pos + size <= to; pos += size / 2, ++frames)
+    {
+        std::fill (d.begin(), d.end(), 0.0f);
+        for (int i = 0; i < size; ++i)
+            d[(size_t) i] = b.getSample (ch, pos + i) * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / size));
+        fft.performFrequencyOnlyForwardTransform (d.data());
+        for (int k = juce::jmax (1, (int) (lo * size / sr)); k < juce::jmin (size / 2, (int) (hi * size / sr)); ++k) sum += (double) d[(size_t) k] * d[(size_t) k];
+    }
+    return 10.0 * std::log10 (sum / juce::jmax (1, frames));
+}
+} // namespace
+
+//==============================================================================
+static void testTransparency()
+{
+    std::cout << "Transparency and latency: Init passes the voice unchanged, in every routing\n";
+    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        const auto in = TestVoice::phrase (sr, { 57, 60, 64, 0, 62 }, 0.4, 0.0, 0.0, true);
+        for (int mode = 0; mode < 2; ++mode)
+            for (int monitoring = 0; monitoring < 2; ++monitoring)
+            {
+                auto p = makeProcessor (sr);
+                setParam (*p, ids::inputMode, (float) mode);
+                setParam (*p, ids::monitoring, (float) monitoring);
+                const auto out = run (*p, in);
+                const float n = nullDb (out, in, 0, in.getNumSamples());
+                const double ms = 1000.0 * p->getLatencySamples() / sr;
+                std::cout << "  " << sr << " Hz " << (mode ? "stereo " : "mono ") << (monitoring ? "mixing" : "tracking") << ": latency " << juce::String (ms, 2) << " ms, null " << juce::String (n, 1) << " dB\n";
+                check (n < -100.0f, "Init is not transparent: " + juce::String (n, 1) + " dB");
+                check (monitoring ? ms < 75.0 : ms < 3.5, "latency too long: " + juce::String (ms, 2));
+
+                // bypass nulls with the same latency
+                setParam (*p, ids::bypass, 1.0f);
+                setParam (*p, ids::compOn, 1.0f);
+                setParam (*p, ids::optoAmount, 80.0f);
+                setParam (*p, ids::inputGain, 6.0f);
+                p->prepareToPlay (sr, 512);
+                check (nullDb (run (*p, in), in, (int) (sr * 0.1), in.getNumSamples()) < -100.0f, "bypass does not null");
+            }
+    }
+}
+
+static void testTune()
+{
+    std::cout << "Tune: detection, correction, transposition, formants\n";
+    const double sr = 48000.0;
+    // with nothing to correct the resynthesis must be (nearly) the original
+    for (float note : { 43.0f, 50.0f, 57.0f, 64.0f, 71.0f, 78.0f })
+    {
+        const auto in = TestVoice::phrase (sr, { note, note }, 0.7);
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::tuneOn, 1.0f);
+        setParam (*p, ids::tuneSpeed, 0.0f);
+        const auto out = run (*p, in);
+        const float n = nullDb (out, in, (int) (0.15 * sr), (int) (0.6 * sr));
+        std::cout << "  resynthesis at " << noteName ((int) note) << ": null " << juce::String (n, 1) << " dB\n";
+        check (n < -30.0f, "resynthesis differs from the voice at note " + juce::String (note) + ": " + juce::String (n, 1) + " dB");
+    }
+    for (int monitoring : { 0, 1 })
+        for (float note : { 43.0f, 50.0f, 57.0f, 64.0f, 71.0f, 78.0f })
+            for (float cents : { -35.0f, 35.0f })
+            {
+                const auto in = TestVoice::phrase (sr, { note, note }, 0.7, cents);
+                auto p = makeProcessor (sr);
+                setParam (*p, ids::monitoring, (float) monitoring);
+                setParam (*p, ids::tuneOn, 1.0f);
+                setParam (*p, ids::tuneSpeed, 100.0f);
+                const auto out = run (*p, in);
+                const double got = noteOf (out, (int) (0.25 * sr), (int) (0.6 * sr), sr, note);
+                check (std::abs (got - note) < 0.04, "tune " + juce::String (monitoring ? "mixing" : "tracking") + ": note " + juce::String (note) + " came out at " + juce::String (got, 3));
+                if (monitoring == 1 || cents > 0) std::cout << "  " << (monitoring ? "mixing  " : "tracking") << " " << juce::String (note + cents / 100, 2) << " -> " << juce::String (got, 3) << "\n";
+            }
+
+    // out of the scale -> into it, and scale-step shifts
+    {
+        const auto in = TestVoice::phrase (sr, { 61, 61 }, 0.7, 20.0);        // C#4 sharp, in C major the nearest note is D
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::tuneOn, 1.0f);
+        setParam (*p, ids::tuneSpeed, 100.0f);
+        setParam (*p, ids::scale, (float) (int) Scale::major);
+        auto out = run (*p, in);
+        double got = noteOf (out, (int) (0.25 * sr), (int) (0.6 * sr), sr, 62.0);
+        check (std::abs (got - 62.0) < 0.05, "scale correction: " + juce::String (got, 2));
+        setParam (*p, ids::tuneShift, 2.0f);                                  // two steps above D = F
+        p->prepareToPlay (sr, 512);
+        out = run (*p, in);
+        got = noteOf (out, (int) (0.25 * sr), (int) (0.6 * sr), sr, 65.0);
+        check (std::abs (got - 65.0) < 0.05, "shift by scale steps: " + juce::String (got, 2));
+    }
+    // reference pitch
+    {
+        const auto in = TestVoice::phrase (sr, { 69, 69 }, 0.7, -10.0);
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::tuneOn, 1.0f);
+        setParam (*p, ids::tuneSpeed, 100.0f);
+        setParam (*p, ids::refPitch, 432.0f);
+        const double got = noteOf (run (*p, in), (int) (0.25 * sr), (int) (0.6 * sr), sr, 69.0);
+        check (std::abs (got - (69.0 + 12.0 * std::log2 (432.0 / 440.0))) < 0.04, "reference pitch: " + juce::String (got, 2));
+    }
+    // formant: the resonances move, the pitch stays
+    {
+        const auto in = TestVoice::phrase (sr, { 48, 48 }, 0.8);
+        double centre[2] {};
+        for (int i = 0; i < 2; ++i)
+        {
+            auto p = makeProcessor (sr);
+            setParam (*p, ids::tuneOn, 1.0f);
+            setParam (*p, ids::tuneSpeed, 0.0f);
+            setParam (*p, ids::tuneFormant, i == 0 ? -4.0f : 4.0f);
+            const auto out = run (*p, in);
+            const double got = noteOf (out, (int) (0.25 * sr), (int) (0.7 * sr), sr, 48.0);
+            check (std::abs (got - 48.0) < 0.04, "formant shift moved the pitch: " + juce::String (got, 2));
+            double power = 0.0, weighted = 0.0;
+            for (double f = 300.0; f < 5000.0; f *= 1.12) { const double e = std::pow (10.0, bandDb (out, (int) (0.2 * sr), (int) (0.7 * sr), sr, f, f * 1.12) * 0.05); power += e; weighted += e * std::log2 (f); }
+            centre[i] = weighted / power;
+        }
+        std::cout << "  formant -4 / +4 st: spectral centre moves " << juce::String (12.0 * (centre[1] - centre[0]), 1) << " st\n";
+        check (centre[1] - centre[0] > 0.25, "formant shift has no effect");
+    }
+    // a moving phrase, hard tuned and transposed: no clicks, no drop-outs
+    for (int shift : { 0, 5, -5, 12 })
+    {
+        const auto in = TestVoice::phrase (sr, { 57, 59, 60, 64, 62, 57, 52, 55 }, 0.3, 25.0, 30.0);
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::tuneOn, 1.0f);
+        setParam (*p, ids::tuneSpeed, 90.0f);
+        setParam (*p, ids::tuneShift, (float) shift);
+        const auto out = run (*p, in);
+        const int n = in.getNumSamples();
+        const double air = bandDb (out, 2000, n, sr, 14000, 20000) - bandDb (out, 2000, n, sr, 200, 4000), was = bandDb (in, 2000, n, sr, 14000, 20000) - bandDb (in, 2000, n, sr, 200, 4000);
+        float worst = 100.0f;
+        for (int k = 0; k < 8; ++k)
+            for (double t = 0.05; t < 0.2; t += 0.02)
+                worst = juce::jmin (worst, rmsDb (out, (int) ((k * 0.3 + t) * sr), (int) ((k * 0.3 + t + 0.02) * sr)) - rmsDb (in, (int) ((k * 0.3 + t) * sr), (int) ((k * 0.3 + t + 0.02) * sr)));
+        std::cout << "  phrase shifted " << shift << ": top octave " << juce::String (air - was, 1) << " dB, quietest moment " << juce::String (worst, 1) << " dB\n";
+        check (air - was < 8.0, "clicks in the tuned phrase (" + juce::String (air - was, 1) + " dB)");
+        check (worst > -8.0f, "drop-out in the tuned phrase (" + juce::String (worst, 1) + " dB)");
+    }
+    // humanize keeps vibrato on long notes, hard tune removes it
+    {
+        const auto in = TestVoice::phrase (sr, { 60, 60 }, 1.5, 15.0, 30.0);
+        float depth[2] {}, mean[2] {};
+        for (int i = 0; i < 2; ++i)
+        {
+            auto p = makeProcessor (sr);
+            setParam (*p, ids::tuneOn, 1.0f);
+            setParam (*p, ids::tuneSpeed, 100.0f);
+            setParam (*p, ids::tuneHumanize, i == 0 ? 0.0f : 100.0f);
+            const auto out = run (*p, in);
+            float lo = 1e9f, hi = -1e9f, sum = 0.0f;
+            int count = 0;
+            for (double t = 0.8; t < 1.35; t += 0.01)
+            {
+                const double n = noteOf (out, (int) (t * sr), (int) ((t + 0.045) * sr), sr, 60.0);
+                lo = juce::jmin (lo, (float) n); hi = juce::jmax (hi, (float) n); sum += (float) n; ++count;
+            }
+            depth[i] = (hi - lo) * 100.0f;
+            mean[i] = sum / (float) count;
+        }
+        std::cout << "  vibrato of 60 ct: hard " << juce::String (depth[0], 1) << " ct, humanized " << juce::String (depth[1], 1) << " ct around " << juce::String (mean[1], 2) << "\n";
+        check (depth[0] < 12.0f, "hard tune leaves vibrato");
+        check (depth[1] > 35.0f, "humanize removes vibrato");
+        check (std::abs (mean[1] - 60.0f) < 0.12f, "humanize misses the note");
+    }
+}
+
+static void testHarmonies()
+{
+    std::cout << "Harmonies: intervals, MIDI, levels\n";
+    const double sr = 48000.0;
+    const auto in = TestVoice::phrase (sr, { 60, 60 }, 0.8);
+    for (int monitoring : { 0, 1 })
+        for (int tuneOn : { 0, 1 })
+            for (auto [interval, octave, expected] : { std::tuple<int, int, double> { 2, 0, 64.0 }, { 4, 0, 67.0 }, { -5, 0, 52.0 }, { 0, -1, 48.0 }, { 7, 0, 72.0 } })
+            {
+                auto p = makeProcessor (sr);
+                setParam (*p, ids::monitoring, (float) monitoring);
+                setParam (*p, ids::tuneOn, (float) tuneOn);
+                setParam (*p, ids::scale, (float) (int) Scale::major);
+                setParam (*p, ids::mainMute, 1.0f);
+                setParam (*p, ids::harmRndPitch, 0.0f);
+                setParam (*p, ids::harmLowCut, 20.0f);
+                setParam (*p, ids::voice (0, "on"), 1.0f);
+                setParam (*p, ids::voice (0, "interval"), (float) interval);
+                setParam (*p, ids::voice (0, "octave"), (float) octave);
+                setParam (*p, ids::voice (0, "level"), 0.0f);
+                const auto out = run (*p, in);
+                const double got = noteOf (out, (int) (0.3 * sr), (int) (0.7 * sr), sr, expected);
+                check (std::abs (got - expected) < 0.06, "harmony " + juce::String (interval) + "/" + juce::String (octave) + " sings " + juce::String (got, 2) + " instead of " + juce::String (expected));
+                const float level = rmsDb (out, (int) (0.3 * sr), (int) (0.7 * sr)) - rmsDb (in, (int) (0.3 * sr), (int) (0.7 * sr));
+                if (monitoring && tuneOn) std::cout << "  interval " << interval << " oct " << octave << " -> " << juce::String (got, 2) << ", " << juce::String (level, 1) << " dB\n";
+                check (std::abs (level) < 5.0f, "harmony level off by " + juce::String (level, 1));
+            }
+
+    // MIDI: one note gets all voices, three notes share them 3 / 3 / 2; releasing silences
+    {
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::midiOn, 1.0f);
+        setParam (*p, ids::mainMute, 1.0f);
+        setParam (*p, ids::midiSpread, 0.0f);
+        setParam (*p, ids::harmRndPitch, 0.0f);
+        juce::MidiBuffer m;
+        m.addEvent (juce::MidiMessage::noteOn (1, 65, (juce::uint8) 100), 100);
+        auto out = run (*p, in, 512, m);
+        const double got = noteOf (out, (int) (0.3 * sr), (int) (0.7 * sr), sr, 65.0);
+        check (std::abs (got - 65.0) < 0.06, "MIDI harmony sings " + juce::String (got, 2));
+        int count = 0;
+        for (auto& n : p->getEngine().harmonizer.midiNote) count += n.load() == 65 ? 1 : 0;
+        check (count == 8, "one MIDI note should get eight voices, got " + juce::String (count));
+
+        juce::MidiBuffer more;
+        more.addEvent (juce::MidiMessage::noteOn (1, 69, (juce::uint8) 100), 10);
+        more.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100), 20);
+        run (*p, in, 512, more);
+        int counts[3] {};
+        for (auto& n : p->getEngine().harmonizer.midiNote) { const int v = n.load(); counts[0] += v == 65; counts[1] += v == 69; counts[2] += v == 72; }
+        check (counts[0] == 3 && counts[1] == 3 && counts[2] == 2, "three notes share " + juce::String (counts[0]) + "/" + juce::String (counts[1]) + "/" + juce::String (counts[2]));
+
+        juce::MidiBuffer off;
+        for (int n : { 65, 69, 72 }) off.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+        out = run (*p, in, 512, off);
+        check (rmsDb (out, (int) (0.4 * sr), (int) (0.7 * sr)) < -70.0f, "voices keep singing after note off");
+
+        // Hold sustains, a new chord replaces
+        setParam (*p, ids::midiHold, 1.0f);
+        juce::MidiBuffer chord;
+        chord.addEvent (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 100), 0);
+        chord.addEvent (juce::MidiMessage::noteOff (1, 67), 4000);
+        out = run (*p, in, 512, chord);
+        check (rmsDb (out, (int) (0.4 * sr), (int) (0.7 * sr)) > -50.0f, "Hold does not sustain");
+        juce::MidiBuffer next;
+        next.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0);
+        run (*p, in, 512, next);
+        bool only = true;
+        for (auto& n : p->getEngine().harmonizer.midiNote) only = only && n.load() == 64;
+        check (only, "a new chord does not replace the held one");
+
+        // Unison: 4 voices per note, two notes at most, the oldest gives way
+        setParam (*p, ids::midiHold, 0.0f);
+        setParam (*p, ids::midiUnison, 1.0f);
+        setParam (*p, ids::midiVoices, 1.0f);
+        juce::MidiBuffer stack;
+        for (int n : { 67, 71 }) stack.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0);
+        run (*p, in, 512, stack);
+        int c67 = 0, c71 = 0, c64 = 0;
+        for (auto& n : p->getEngine().harmonizer.midiNote) { const int v = n.load(); c64 += v == 64; c67 += v == 67; c71 += v == 71; }
+        check (c64 == 0 && c67 == 4 && c71 == 4, "unison allocation " + juce::String (c64) + "/" + juce::String (c67) + "/" + juce::String (c71));
+    }
+}
+
+static void testTracking()
+{
+    std::cout << "Pitch tracking on a phrase with consonants, vibrato and jumps\n";
+    for (double sr : { 44100.0, 48000.0, 96000.0 })
+        for (int monitoring : { 0, 1 })
+            for (int base : { 45, 57, 69 })
+            {
+                const std::vector<double> notes { (double) base, base + 4.0, base + 7.0, base + 12.0, base + 5.0, 0.0, base + 2.0, base - 3.0 };
+                const double each = 0.35;
+                const auto in = TestVoice::phrase (sr, notes, each, 0.0, 25.0, true);
+                Tune tune;
+                tune.prepare (sr, (int) (0.05 * sr));
+                const int latency = (int) ((monitoring ? 0.034 : 0.010) * sr);
+                tune.setLatency (latency, monitoring == 0);
+                Tune::Params tp;
+                tp.on = true;
+                tp.retune = false;
+                int voiced = 0, missed = 0, wrong = 0, falseVoice = 0, rest = 0;
+                std::vector<float> x (64);
+                for (int pos = 0; pos + 64 <= in.getNumSamples(); pos += 64)
+                {
+                    std::copy_n (in.getReadPointer (0, pos), 64, x.data());
+                    float* const channels[] { x.data() };
+                    tune.process (channels, 1, 64, tp, true);
+                    const double t = (double) (pos + 64 - latency) / sr;
+                    if (t < 0.0) continue;
+                    const int k = (int) (t / each);
+                    const double local = t - k * each;
+                    const float got = tune.meterNote.load();
+                    if (k >= (int) notes.size()) break;
+                    if (notes[(size_t) k] <= 0.0) { if (local > 0.06) { ++rest; falseVoice += got > 0.0f; } continue; }
+                    if (local < 0.14 || local > each - 0.06) continue;
+                    ++voiced;
+                    if (got <= 0.0f) ++missed;
+                    else if (std::abs (got - notes[(size_t) k]) > 1.0) ++wrong;
+                }
+                const double bad = 100.0 * (missed + wrong) / juce::jmax (1, voiced);
+                if (bad > 0.0 || falseVoice > 0) std::cout << "  " << sr << (monitoring ? " mixing " : " tracking ") << noteName (base) << ": missed " << missed << ", wrong " << wrong << " of " << voiced << ", voiced in rests " << falseVoice << "/" << rest << "\n";
+                check (bad < 3.0, "pitch tracking errors " + juce::String (bad, 1) + " %");
+                check (falseVoice <= rest / 10, "pitch found in silence");
+            }
+}
+
+static void testOctaves()
+{
+    std::cout << "Pitch tracking of every note on three vowels\n";
+    const double sr = 48000.0;
+    for (int monitoring : { 0, 1 })
+        for (int vowel = 0; vowel < 3; ++vowel)
+        {
+            juce::StringArray bad;
+            int frames = 0, wrong = 0;
+            for (int note = 40; note <= 81; ++note)
+            {
+                // a steady note with a slow swell of +-30 ct
+                std::vector<double> notes ((size_t) vowel, 0.0);
+                notes.push_back (note);
+                const double each = 0.5;
+                const auto in = TestVoice::phrase (sr, notes, each, 0.0, 30.0, false, note);
+                Tune tune;
+                tune.prepare (sr, (int) (0.05 * sr));
+                const int latency = (int) ((monitoring ? 0.034 : 0.010) * sr);
+                tune.setLatency (latency, monitoring == 0);
+                Tune::Params tp;
+                tp.on = true;
+                tp.retune = false;
+                int off = 0, all = 0;
+                std::vector<float> x (64);
+                for (int pos = 0; pos + 64 <= in.getNumSamples(); pos += 64)
+                {
+                    std::copy_n (in.getReadPointer (0, pos), 64, x.data());
+                    float* const channels[] { x.data() };
+                    tune.process (channels, 1, 64, tp, true);
+                    const double local = (double) (pos + 64 - latency) / sr - vowel * each;
+                    if (local < 0.06 || local > each - 0.06) continue;
+                    const float got = tune.meterNote.load();
+                    ++all;
+                    off += std::abs (got - (float) note) > 1.0f;
+                }
+                frames += all;
+                wrong += off;
+                if (off * 20 > all) bad.add (noteName (note) + " " + juce::String (100 * off / all) + "%");
+            }
+            std::cout << (monitoring ? "  mixing   " : "  tracking ") << juce::StringArray { "ah", "ee", "oh" }[vowel] << ": " << wrong << " of " << frames << " wrong " << bad.joinIntoString (", ") << "\n";
+            check (bad.isEmpty(), "notes read in the wrong octave: " + bad.joinIntoString (", "));
+        }
+}
+
+static void testGate()
+{
+    std::cout << "Gate: opens, holds, closes\n";
+    const double sr = 48000.0;
+    juce::AudioBuffer<float> in (2, (int) sr * 2);
+    for (int i = 0; i < in.getNumSamples(); ++i)
+    {
+        const double t = i / sr, level = t < 0.5 ? 0.003 : t < 1.0 ? 0.3 : 0.003;       // -50 dB, -10 dB, -50 dB
+        for (int c = 0; c < 2; ++c) in.setSample (c, i, (float) (level * std::sin (juce::MathConstants<double>::twoPi * 440.0 * t)));
+    }
+    auto p = makeProcessor (sr);
+    setParam (*p, ids::gateOpen, -30.0f);
+    setParam (*p, ids::gateClose, -36.0f);
+    setParam (*p, ids::gateHold, 100.0f);
+    const auto out = run (*p, in);
+    check (rmsDb (out, (int) (0.3 * sr), (int) (0.45 * sr)) < -90.0f, "gate stays open below its threshold");
+    check (std::abs (rmsDb (out, (int) (0.6 * sr), (int) (0.9 * sr)) - rmsDb (in, (int) (0.6 * sr), (int) (0.9 * sr))) < 0.1f, "gate changes the open level");
+    check (std::abs (rmsDb (out, (int) (1.05 * sr), (int) (1.1 * sr)) - rmsDb (in, (int) (1.05 * sr), (int) (1.1 * sr))) < 3.0f, "gate does not hold");
+    check (rmsDb (out, (int) (1.8 * sr), (int) (1.95 * sr)) < -90.0f, "gate does not close");
+}
+
+static void testShape()
+{
+    std::cout << "Shape: learns a voice and brings it to the target\n";
+    const double sr = 48000.0;
+    std::vector<double> notes;
+    for (int i = 0; i < 24; ++i) notes.push_back (52 + (i * 5) % 12);
+    auto in = TestVoice::phrase (sr, notes, 0.4, 0.0, 20.0, true);
+    // a dull, boomy recording
+    for (int c = 0; c < 2; ++c)
+    {
+        st::dsp::Biquad low, high;
+        low.prepare (1); high.prepare (1);
+        low.setParameters (st::dsp::BiquadType::lowShelf, sr, 260.0, 0.7, 8.0);
+        high.setParameters (st::dsp::BiquadType::highShelf, sr, 2500.0, 0.7, -9.0);
+        for (int i = 0; i < in.getNumSamples(); ++i) in.setSample (c, i, 0.5f * high.processSample (0, low.processSample (0, in.getSample (c, i))));
+    }
+    auto p = makeProcessor (sr);
+    auto& shape = p->getEngine().shape;
+    p->startShapeAnalysis();
+    run (*p, in);
+    check (shape.hasMeasured() && ! shape.isAnalysing(), "the analysis does not finish (progress " + juce::String (shape.progress(), 2) + ")");
+    const auto before = shape.measured();
+
+    // measure the corrected voice: analyse again behind a second instance
+    const auto out = run (*p, in);
+    check (allFinite (out), "Shape output not finite");
+    auto q = makeProcessor (sr);
+    q->startShapeAnalysis();
+    run (*q, out);
+    const auto after = q->getEngine().shape.measured();
+    auto distance = [] (const ShapeCurve& c)
+    {
+        const auto t = ShapeTargets::fitted (0, c);
+        float sum = 0.0f;
+        for (int b = 4; b < 22; ++b) sum += (c[(size_t) b] - t[(size_t) b]) * (c[(size_t) b] - t[(size_t) b]);
+        return std::sqrt (sum / 18.0f);
+    };
+    std::cout << "  distance to the target: " << juce::String (distance (before), 1) << " dB before, " << juce::String (distance (after), 1) << " dB after\n";
+    check (distance (after) < distance (before) * 0.6f, "Shape does not approach its target");
+    const float change = rmsDb (out, 0, out.getNumSamples()) - rmsDb (in, 0, in.getNumSamples());
+    check (std::abs (change) < 4.0f, "Shape changes the level by " + juce::String (change, 1) + " dB");
+
+    // the profile is part of the session
+    juce::MemoryBlock state;
+    p->storeShapeAnalysis();
+    p->getStateInformation (state);
+    auto r = makeProcessor (sr);
+    r->setStateInformation (state.getData(), (int) state.getSize());
+    r->stateRestored();                          // the shell calls this from the message loop
+    check (r->getEngine().shape.hasMeasured() && std::abs (r->getEngine().shape.measured()[8] - before[8]) < 0.02f, "the analysis is not saved with the session");
+    r->presets.loadPreset (0);
+    check (r->getEngine().shape.hasMeasured(), "loading a preset forgets the analysis");
+
+    // the filters follow the curve they are asked for
+    {
+        Shape s;
+        s.prepare (sr, 64);
+        s.setSpectral (false);
+        ShapeCurve flat;
+        for (int b = 0; b < shapebands::count; ++b) flat[(size_t) b] = ShapeTargets::curve (0)[(size_t) b] + (b == 12 ? 8.0f : b > 16 ? -5.0f : 0.0f);
+        s.setMeasured (flat);
+        Shape::Params sp;
+        const auto want = Shape::correction (flat, true, sp);
+        float worst = 0.0f;
+        for (int b = 2; b < 23; ++b)
+        {
+            std::vector<float> x (48000);
+            for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (0.1 * std::sin (juce::MathConstants<double>::twoPi * shapebands::freq (b) * (double) i / sr));
+            for (int pos = 0; pos + 64 <= 48000; pos += 64) { float* ch[1] { x.data() + pos }; s.process (ch, 1, 64, sp); }
+            double e = 0.0;
+            for (size_t i = 24000; i < 47000; ++i) e += (double) x[i] * x[i];
+            const float got = (float) (10.0 * std::log10 (e / 23000.0 / 0.005));
+            worst = juce::jmax (worst, std::abs (got - want[(size_t) b]));
+        }
+        std::cout << "  curve error of the filters: " << juce::String (worst, 2) << " dB\n";
+        check (worst < 1.0f, "Shape filters miss their curve by " + juce::String (worst, 2) + " dB");
+    }
+
+    // tilt and dynamics
+    {
+        auto t = makeProcessor (sr);
+        setParam (*t, ids::shapeTilt, 6.0f);
+        const auto tilted = run (*t, in);
+        const int a = (int) sr, b = (int) (4 * sr);
+        const double hi = bandDb (tilted, a, b, sr, 6000, 12000) - bandDb (in, a, b, sr, 6000, 12000), lo = bandDb (tilted, a, b, sr, 100, 200) - bandDb (in, a, b, sr, 100, 200);
+        check (hi - lo > 9.0 && hi > 2.5 && lo < -2.5, "tilt " + juce::String (lo, 1) + " / " + juce::String (hi, 1));
+
+        auto d = makeProcessor (sr);
+        setParam (*d, ids::shapeDynamic, 100.0f);
+        auto ringing = in;
+        for (int c = 0; c < 2; ++c)
+        {
+            st::dsp::Biquad f;
+            f.prepare (1);
+            f.setParameters (st::dsp::BiquadType::peak, sr, 3200.0, 8.0, 15.0);       // a whistling resonance
+            for (int i = 0; i < ringing.getNumSamples(); ++i) ringing.setSample (c, i, f.processSample (0, ringing.getSample (c, i)));
+        }
+        const auto tamed = run (*d, ringing);
+        const double res = (bandDb (tamed, a, b, sr, 3000, 3400) - bandDb (tamed, a, b, sr, 400, 1000)) - (bandDb (ringing, a, b, sr, 3000, 3400) - bandDb (ringing, a, b, sr, 400, 1000));
+        std::cout << "  Dynamics takes " << juce::String (-res, 1) << " dB off a resonance\n";
+        check (res < -3.0, "Dynamics does not tame a resonance");
+        check (std::abs (rmsDb (tamed, a, b) - rmsDb (ringing, a, b)) < 4.0f, "Dynamics changes the level by " + juce::String (rmsDb (tamed, a, b) - rmsDb (ringing, a, b), 1));
+    }
+}
+
+static void testDeEsser()
+{
+    std::cout << "De-esser: turns sibilance down, leaves vowels alone, at any level\n";
+    const double sr = 48000.0;
+    const auto loud = TestVoice::phrase (sr, { 57, 60, 62, 64 }, 0.5, 0.0, 0.0, true);
+    for (float gain : { 1.0f, 0.12f })
+        for (int intensity = 0; intensity < 3; ++intensity)
+        {
+            auto in = loud;
+            in.applyGain (gain);
+            auto p = makeProcessor (sr);
+            setParam (*p, ids::essAmount, 60.0f);
+            setParam (*p, ids::essIntensity, (float) intensity);
+            const auto out = run (*p, in);
+            const int e0 = (int) (1.0 * sr), e1 = (int) (1.087 * sr), v0 = (int) (1.2 * sr), v1 = (int) (1.4 * sr);
+            const float ess = (float) (bandDb (out, e0, e1, sr, 5500, 10000) - bandDb (in, e0, e1, sr, 5500, 10000)), vowel = rmsDb (out, v0, v1) - rmsDb (in, v0, v1);
+            std::cout << "  " << (gain < 1 ? "quiet " : "loud  ") << (intensity == 0 ? "soft  " : intensity == 1 ? "medium" : "hard  ") << ": s " << juce::String (ess, 1) << " dB, vowel " << juce::String (vowel, 2) << " dB\n";
+            check (ess < (intensity == 0 ? -2.0f : -4.5f), "sibilance only changes by " + juce::String (ess, 1));
+            check (std::abs (vowel) < 0.4f, "the vowel changes by " + juce::String (vowel, 2));
+        }
+}
+
+static void testEq()
+{
+    std::cout << "EQ: matches its drawn curve\n";
+    const double sr = 48000.0;
+    auto p = makeProcessor (sr);
+    setParam (*p, ids::eq (0, "on"), 1.0f);  setParam (*p, ids::eq (0, "freq"), 120.0f); setParam (*p, ids::eq (0, "slope"), 2.0f);
+    setParam (*p, ids::eq (1, "gain"), 4.0f);
+    setParam (*p, ids::eq (3, "gain"), -8.0f);
+    setParam (*p, ids::eq (5, "gain"), 5.0f);
+    setParam (*p, ids::eq (6, "gain"), 6.0f);
+    setParam (*p, ids::eqScale, 80.0f);
+    const auto settings = p->readSettings().eq;
+    float worst = 0.0f;
+    for (double hz : { 60.0, 110.0, 250.0, 900.0, 2000.0, 5500.0, 9000.0, 14000.0 })
+    {
+        juce::AudioBuffer<float> in (2, 48000);
+        for (int i = 0; i < 48000; ++i) for (int c = 0; c < 2; ++c) in.setSample (c, i, (float) (0.05 * std::sin (juce::MathConstants<double>::twoPi * hz * i / sr)));
+        const auto out = run (*p, in);
+        const float got = rmsDb (out, 20000, 44000) - rmsDb (in, 20000, 44000);
+        double want = 0.0;
+        for (int b = 0; b < eqband::count; ++b) want += VocalEq::magnitudeDb (b, settings.bands[(size_t) b], settings.scale, hz);
+        worst = juce::jmax (worst, std::abs (got - (float) want));
+    }
+    check (worst < 0.6f, "EQ is off its curve by " + juce::String (worst, 2) + " dB");
+}
+
+static void testCompressor()
+{
+    std::cout << "Compressor: evens out, keeps the loudness\n";
+    const double sr = 48000.0;
+    // the same phrase, soft and loud lines alternating (20 dB apart)
+    auto in = TestVoice::phrase (sr, { 57, 60, 62, 64, 57, 60, 62, 64 }, 0.5);
+    for (int i = 0; i < in.getNumSamples(); ++i) if ((i / 48000) % 2 == 1) for (int c = 0; c < 2; ++c) in.setSample (c, i, in.getSample (c, i) * 0.15f);
+    auto range = [&] (const juce::AudioBuffer<float>& b) { return rmsDb (b, (int) (2.2 * sr), (int) (2.9 * sr)) - rmsDb (b, (int) (3.2 * sr), (int) (3.9 * sr)); };
+    for (int type = 0; type < 3; ++type)
+        for (int variant = 0; variant < (type == 0 ? 2 : 3); ++variant)
+        {
+            auto p = makeProcessor (sr);
+            setParam (*p, ids::compType, (float) type);
+            setParam (*p, compAmountId ((CompType) type), 60.0f);
+            setParam (*p, type == 0 ? ids::optoMode : type == 1 ? ids::fetRatio : ids::multiPreset, (float) variant);
+            const auto out = run (*p, in);
+            const float loud = rmsDb (out, 0, out.getNumSamples()) - rmsDb (in, 0, in.getNumSamples());
+            std::cout << "  type " << type << "/" << variant << ": range " << juce::String (range (in), 1) << " -> " << juce::String (range (out), 1) << " dB, level " << juce::String (loud, 1) << " dB, GR " << juce::String (p->getEngine().comp.meterReductionDb.load(), 1) << "\n";
+            check (range (out) < range (in) - 3.0f, "compressor " + juce::String (type) + " does not compress");
+            check (std::abs (loud) < 5.0f, "compressor " + juce::String (type) + " changes the level by " + juce::String (loud, 1));
+            check (allFinite (out), "compressor output");
+        }
+    // the tube stage adds harmonics
+    auto p = makeProcessor (sr);
+    setParam (*p, ids::compTube, 100.0f);
+    juce::AudioBuffer<float> sine (2, 48000);
+    for (int i = 0; i < 48000; ++i) for (int c = 0; c < 2; ++c) sine.setSample (c, i, (float) (0.3 * std::sin (juce::MathConstants<double>::twoPi * 500.0 * i / sr)));
+    const auto out = run (*p, sine);
+    check (bandDb (out, 10000, 44000, sr, 900, 1100) > bandDb (out, 10000, 44000, sr, 400, 600) - 45.0, "the tube stage adds no second harmonic");
+}
+
+/** What goes deeper than one Compression control: Mix, detector low cut, attack and release. */
+static void testCompressorDetails()
+{
+    std::cout << "Compressor: Mix, detector low cut, attack and release\n";
+    const double sr = 48000.0;
+    static const juce::String amounts[] = { ids::optoAmount, ids::fetAmount, ids::multiAmount };
+    const auto voice = TestVoice::phrase (sr, { 57, 60, 64, 62 }, 0.5, 0.0, 0.0, true);
+    for (int type = 0; type < 3; ++type)
+    {
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::compOn, 1.0f);
+        setParam (*p, ids::compType, (float) type);
+        setParam (*p, amounts[type], 80.0f);
+        setParam (*p, ids::compMix, 0.0f);
+        const auto dry = run (*p, voice);
+        if (type < 2) check (nullDb (dry, voice, 5000, 90000) < -90.0f, "compressor " + juce::String (type) + " at 0 % Mix: " + juce::String (nullDb (dry, voice, 5000, 90000), 1) + " dB");
+        else check (std::abs (rmsDb (dry, 5000, 90000) - rmsDb (voice, 5000, 90000)) < 0.1f, "Multi at 0 % Mix changes the level");
+        auto reduction = [&] (float attack, float release, float cut)
+        {
+            auto q = makeProcessor (sr);
+            setParam (*q, ids::compOn, 1.0f);
+            setParam (*q, ids::compType, (float) type);
+            setParam (*q, amounts[type], 70.0f);
+            setParam (*q, ids::compAttack, attack);
+            setParam (*q, ids::compRelease, release);
+            setParam (*q, ids::compListenCut, cut);
+            juce::AudioBuffer<float> in (2, 48000);       // a low tone
+            for (int i = 0; i < 48000; ++i) for (int c = 0; c < 2; ++c) in.setSample (c, i, (float) (0.5 * std::sin (juce::MathConstants<double>::twoPi * 90.0 * i / sr)));
+            run (*q, in);
+            return q->getEngine().comp.meterReductionDb.load();
+        };
+        if (type < 2) check (std::abs (reduction (50, 50, 20)) > std::abs (reduction (50, 50, 500)) + 3.0f, "the detector's low cut does nothing in type " + juce::String (type));
+        auto hold = [&] (float release)       // how much a loud syllable still pushes down 150 ms later
+        {
+            auto q = makeProcessor (sr);
+            setParam (*q, ids::compOn, 1.0f);
+            setParam (*q, ids::compType, (float) type);
+            setParam (*q, amounts[type], 70.0f);
+            setParam (*q, ids::compRelease, release);
+            juce::AudioBuffer<float> in (2, 48000);
+            for (int i = 0; i < 48000; ++i) for (int c = 0; c < 2; ++c) in.setSample (c, i, (float) ((i < 24000 ? 0.7 : 0.05) * std::sin (juce::MathConstants<double>::twoPi * 500.0 * i / sr)));
+            const auto out = run (*q, in);
+            return rmsDb (out, 24000 + 2400, 24000 + 7200) - rmsDb (out, 44000, 48000);
+        };
+        const float quick = hold (0), slow = hold (100);
+        std::cout << "  type " << type << ": 100 ms after a loud syllable " << juce::String (quick, 1) << " dB (fast release) / " << juce::String (slow, 1) << " dB (slow)\n";
+        check (slow < quick - 0.5f, "release does nothing in type " + juce::String (type));
+    }
+}
+
+/** The modules behind Tune in any order: same latency, same silence in between, no clicks when it changes, undo and state. */
+static void testOrder()
+{
+    std::cout << "Module order\n";
+    for (int i = 0; i < ModuleOrder::variants; ++i)
+    {
+        const auto o = ModuleOrder::fromNumber (i);
+        int seen = 0;
+        for (auto m : o.modules) seen |= 1 << (int) m;
+        check (seen == 0x7e && o.toNumber() == i, "order " + juce::String (i) + " does not survive the way there and back");
+    }
+    ModuleOrder o;
+    o.move (ModuleId::saturation, 0);
+    check (o.toText() == "Saturation, Gate, Shape, De-Esser, EQ, Compressor" && o.placeOf (ModuleId::eq) == 4, "moving a module: " + o.toText());
+
+    const double sr = 48000.0;
+    const auto in = TestVoice::phrase (sr, { 57, 60, 64, 62 }, 0.5, 0.0, 0.0, true);
+    auto p = makeProcessor (sr);
+    const int latency = p->getLatencySamples();
+    p->setModuleOrder (o);
+    auto out = run (*p, in);
+    check (p->getLatencySamples() == latency, "the order changes the latency");
+    check (nullDb (out, in, 0, in.getNumSamples()) < -100.0f, "a new order is not transparent");
+
+    // the order matters: a compressor in front of a big EQ boost, and behind it
+    float levels[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        auto q = makeProcessor (sr);
+        setParam (*q, ids::compOn, 1.0f);
+        setParam (*q, ids::fetAmount, 70.0f);
+        setParam (*q, ids::compType, 1.0f);
+        setParam (*q, ids::eq (3, "gain"), 12.0f);
+        ModuleOrder order;
+        if (i == 1) order.move (ModuleId::compressor, 0);
+        q->setModuleOrder (order);
+        q->prepareToPlay (sr, 512);
+        levels[i] = rmsDb (run (*q, in), 0, in.getNumSamples());
+    }
+    check (std::abs (levels[0] - levels[1]) > 0.5f, "the order makes no difference");
+
+    // changed while a voice is running: a short gap, no click
+    juce::AudioBuffer<float> sine (2, 48000);
+    for (int i = 0; i < 48000; ++i) for (int c = 0; c < 2; ++c) sine.setSample (c, i, (float) (0.4 * std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / sr)));
+    auto q = makeProcessor (sr);
+    for (auto& id : { ids::gateOn, ids::shapeOn, ids::essOn, ids::compOn, ids::satOn }) setParam (*q, id, 1.0f);
+    setParam (*q, ids::satMix, 40.0f);
+    setParam (*q, ids::optoAmount, 50.0f);
+    q->applyPendingChanges();
+    float step = 0.0f, last = 0.0f;
+    int quiet = 0;
+    juce::MidiBuffer none;
+    for (int pos = 0; pos + 480 <= 48000; pos += 480)
+    {
+        if (pos == 24000) q->setModuleOrder (o);
+        juce::AudioBuffer<float> b (2, 480);
+        for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, sine, c, pos, 480);
+        q->processBlock (b, none);
+        for (int i = 0; i < 480; ++i)
+        {
+            const float v = b.getSample (0, i);
+            if (pos > 12000) step = juce::jmax (step, std::abs (v - last));
+            if (pos > 24000 && std::abs (v) < 1.0e-4f && std::abs (last) < 1.0e-4f) ++quiet;
+            last = v;
+        }
+    }
+    std::cout << "  changed while playing: largest step " << juce::String (step, 4) << ", silent for " << juce::String (1000.0 * quiet / sr, 1) << " ms\n";
+    check (step < 0.06f, "changing the order clicks (" + juce::String (step, 3) + ")");
+    check (quiet < (int) (0.06 * sr), "changing the order leaves a long gap");
+
+    q->apvts.copyState();          // the parameter reaches the undo history
+    q->undoManager.undo();
+    check (q->getModuleOrder().toNumber() == 0, "the order does not undo");
+    q->setModuleOrder (o);
+    juce::MemoryBlock state;
+    q->getStateInformation (state);
+    auto r = makeProcessor (sr);
+    r->setStateInformation (state.getData(), (int) state.getSize());
+    check (r->getModuleOrder().toNumber() == o.toNumber(), "the order is not part of the state");
+    r->presets.loadPreset (0);
+    check (r->getModuleOrder().toNumber() == 0, "Init keeps the order of the last preset");
+}
+
+/** Tune, harmonies and doubler on a stereo voice. */
+static void testStereo()
+{
+    std::cout << "Stereo voices: tuned as one, the image stays, harmonies and doubler sing\n";
+    const double sr = 48000.0;
+    const auto mono = TestVoice::phrase (sr, { 57, 60, 64, 62 }, 0.5, 30.0);
+    const int n = mono.getNumSamples();
+    juce::AudioBuffer<float> in (2, n);          // off to the left, the right a little later
+    for (int i = 0; i < n; ++i) { in.setSample (0, i, mono.getSample (0, i)); in.setSample (1, i, 0.5f * mono.getSample (0, juce::jmax (0, i - 9))); }
+    for (int monitoring : { 0, 1 })
+    {
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::inputMode, 1.0f);
+        setParam (*p, ids::monitoring, (float) monitoring);
+        setParam (*p, ids::tuneOn, 1.0f);
+        setParam (*p, ids::tuneSpeed, 100.0f);
+        const auto out = run (*p, in);
+        for (int c = 0; c < 2; ++c)
+        {
+            const double got = noteOf (out, (int) (0.2 * sr), (int) (0.45 * sr), sr, 57.0, c);
+            check (std::abs (got - 57.0) < 0.04, "stereo tune, channel " + juce::String (c) + ": " + juce::String (got, 3));
+        }
+        const float image = rmsDb (out, 0, n, 0) - rmsDb (out, 0, n, 1), was = rmsDb (in, 0, n, 0) - rmsDb (in, 0, n, 1);
+        std::cout << "  " << (monitoring ? "mixing  " : "tracking") << ": latency " << juce::String (1000.0 * p->getLatencySamples() / sr, 1) << " ms, sides " << juce::String (was, 2) << " -> " << juce::String (image, 2) << " dB\n";
+        check (std::abs (image - was) < 0.3f, "stereo tune moves the image");
+    }
+    auto p = makeProcessor (sr);
+    setParam (*p, ids::inputMode, 1.0f);
+    p->applyVoicing (0);
+    const auto out = run (*p, in);
+    check (nullDb (out, in, 10000, 90000) > -20.0f && allFinite (out), "no harmonies in stereo");
+}
+
+static void testSaturation()
+{
+    std::cout << "Saturation: harmonics at a steady loudness, clean below the low cut, no aliasing\n";
+    const double sr = 48000.0;
+    const auto in = TestVoice::phrase (sr, { 57, 60, 62, 64 }, 0.5);
+    for (int type = 0; type < 3; ++type)
+        for (float drive : { 0.0f, 50.0f, 100.0f })
+        {
+            auto p = makeProcessor (sr);
+            setParam (*p, ids::satType, (float) type);
+            setParam (*p, ids::satMix, 100.0f);
+            setParam (*p, ids::satDrive, drive);
+            const auto out = run (*p, in);
+            const float level = rmsDb (out, 0, out.getNumSamples()) - rmsDb (in, 0, in.getNumSamples());
+            const double air = bandDb (out, 5000, 90000, sr, 6000, 14000) - bandDb (in, 5000, 90000, sr, 6000, 14000);
+            std::cout << "  type " << type << " drive " << drive << ": level " << juce::String (level, 1) << " dB, highs " << juce::String (air, 1) << " dB\n";
+            check (std::abs (level) < 3.0f, "saturation " + juce::String (type) + " changes the loudness by " + juce::String (level, 1));
+            if (drive > 60.0f) check (air > 3.0, "saturation adds nothing");
+            check (allFinite (out), "saturation output");
+        }
+    // aliasing: a 7 kHz sine through the hardest setting
+    juce::AudioBuffer<float> sine (2, 48000);
+    for (int i = 0; i < 48000; ++i) for (int c = 0; c < 2; ++c) sine.setSample (c, i, (float) (0.5 * std::sin (juce::MathConstants<double>::twoPi * 7000.0 * i / sr)));
+    auto p = makeProcessor (sr);
+    setParam (*p, ids::satType, 2.0f); setParam (*p, ids::satMix, 100.0f); setParam (*p, ids::satDrive, 60.0f);
+    const auto out = run (*p, sine);
+    const double alias = bandDb (out, 10000, 44000, sr, 100, 6000) - bandDb (out, 10000, 44000, sr, 6800, 7200);
+    std::cout << "  aliases " << juce::String (alias, 1) << " dB\n";
+    check (alias < -38.0, "aliasing " + juce::String (alias, 1) + " dB");
+}
+
+static void testEffects()
+{
+    std::cout << "Effects: echoes on time, tails, ducking, doubler\n";
+    const double sr = 48000.0;
+    juce::AudioBuffer<float> click (2, (int) (3 * sr));
+    click.clear();
+    for (int i = 0; i < 200; ++i) for (int c = 0; c < 2; ++c) click.setSample (c, 4800 + i, (float) (0.5 * std::sin (i * 0.4) * (1.0 - i / 200.0)));
+    for (int type = 0; type < 4; ++type)
+    {
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::delayOn, 1.0f);
+        setParam (*p, ids::delayType, (float) type);
+        setParam (*p, ids::delaySync, 0.0f);
+        setParam (*p, ids::delaySyncR, 0.0f);
+        setParam (*p, ids::delayTime, 400.0f);
+        setParam (*p, ids::delayTimeR, 250.0f);
+        setParam (*p, ids::delayTaps, 1.0f);
+        setParam (*p, ids::delayDiffusion, 0.0f);
+        setParam (*p, ids::delayWidth, 0.0f);
+        setParam (*p, ids::delayMod, 0.0f);
+        setParam (*p, ids::delayMain, 100.0f);
+        const auto out = run (*p, click);
+        auto onset = [&] (int ch)
+        {
+            for (int i = 4800 + 2000; i < out.getNumSamples(); ++i) if (std::abs (out.getSample (ch, i)) > 0.02f) return 1000.0 * (i - 4800) / sr;
+            return 0.0;
+        };
+        check (std::abs (onset (0) - 400.0) < 3.0, "delay type " + juce::String (type) + " answers after " + juce::String (onset (0), 1) + " ms");
+        if (type == 3) check (std::abs (onset (1) - 250.0) < 3.0, "dual delay right after " + juce::String (onset (1), 1) + " ms");
+        check (allFinite (out) && peakDb (out, 20000) < 0.0f, "delay output");
+    }
+    // runaway feedback stays bounded
+    {
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::delayOn, 1.0f);
+        setParam (*p, ids::delayFeedback, 100.0f);
+        setParam (*p, ids::delayDrive, 100.0f);
+        setParam (*p, ids::delaySync, 0.0f);
+        setParam (*p, ids::delayTime, 60.0f);
+        setParam (*p, ids::delayMain, 100.0f);
+        const auto voice = TestVoice::phrase (sr, { 57, 60, 64, 62, 57, 60, 64, 62 }, 0.5);
+        const auto out = run (*p, voice);
+        check (allFinite (out) && peakDb (out) < 0.1f, "full feedback runs away: " + juce::String (peakDb (out), 1));
+    }
+    for (int type = 0; type < 3; ++type)
+    {
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::reverbOn, 1.0f);
+        setParam (*p, ids::reverbType, (float) type);
+        setParam (*p, ids::reverbDecay, 1.5f);
+        setParam (*p, ids::reverbMain, 100.0f);
+        const auto out = run (*p, click);
+        const float early = rmsDb (out, 12000, 16000), late = rmsDb (out, (int) (1.6 * sr), (int) (1.7 * sr));
+        std::cout << "  reverb " << type << ": " << juce::String (early, 1) << " dB, 1.4 s later " << juce::String (late - early, 1) << " dB\n";
+        check (early > -75.0f && late < early - 25.0f, "reverb " + juce::String (type) + " decay");
+    }
+    // ducking: the wet level drops under the voice
+    {
+        const auto voice = TestVoice::phrase (sr, { 57, 57, 57, 57 }, 0.5);
+        double wet[2] {};
+        for (int duck = 0; duck < 2; ++duck)
+        {
+            auto p = makeProcessor (sr);
+            setParam (*p, ids::reverbOn, 1.0f);
+            setParam (*p, ids::reverbMain, 100.0f);
+            setParam (*p, ids::reverbDuck, duck == 1 ? 100.0f : 0.0f);
+            auto out = run (*p, voice);
+            for (int c = 0; c < 2; ++c) out.addFrom (c, 0, voice, c, 0, voice.getNumSamples(), -1.0f);
+            wet[duck] = rmsDb (out, 30000, 60000);
+        }
+        check (wet[1] < wet[0] - 8.0, "ducking only changes the reverb by " + juce::String (wet[1] - wet[0], 1) + " dB");
+    }
+    // the delay into the reverb: its echoes get a tail, the voice itself stays dry
+    {
+        float tail[2];
+        for (int i = 0; i < 2; ++i)
+        {
+            auto p = makeProcessor (sr);
+            setParam (*p, ids::delayOn, 1.0f);
+            setParam (*p, ids::delaySync, 0.0f);
+            setParam (*p, ids::delayTime, 500.0f);
+            setParam (*p, ids::delayFeedback, 0.0f);
+            setParam (*p, ids::delayMain, 50.0f);
+            setParam (*p, ids::reverbOn, 1.0f);
+            setParam (*p, ids::reverbMain, 0.0f);
+            setParam (*p, ids::reverbHarm, 0.0f);
+            setParam (*p, ids::delayToReverb, i == 0 ? 0.0f : 100.0f);
+            const auto out = run (*p, click);
+            check (rmsDb (out, 4800 + 6000, 4800 + 20000) < -90.0f, "the dry voice reaches the reverb");
+            tail[i] = rmsDb (out, 4800 + 24000 + 4800, 4800 + 24000 + 14400);
+        }
+        std::cout << "  delay into reverb: tail " << juce::String (tail[0], 1) << " -> " << juce::String (tail[1], 1) << " dB\n";
+        check (tail[1] > tail[0] + 20.0f && tail[1] > -75.0f, "delay into reverb");
+    }
+    // modulation types and doubler: audible, wide, bounded
+    const auto voice = TestVoice::phrase (sr, { 57, 60, 64, 62 }, 0.5);
+    for (int type = 0; type < 4; ++type)
+    {
+        auto p = makeProcessor (sr);
+        if (type < 3) { setParam (*p, ids::modOn, 1.0f); setParam (*p, ids::modType, (float) type); setParam (*p, ids::modMain, 70.0f); }
+        else { setParam (*p, ids::doublerOn, 1.0f); setParam (*p, ids::doublerLevel, -6.0f); setParam (*p, ids::doublerSpread, 100.0f); }
+        const auto out = run (*p, voice);
+        double side = 0.0, mid = 1.0e-20;
+        for (int i = 10000; i < out.getNumSamples(); ++i) { const double m = out.getSample (0, i) + out.getSample (1, i), s = out.getSample (0, i) - out.getSample (1, i); side += s * s; mid += m * m; }
+        const double width = 10.0 * std::log10 (side / mid + 1e-20);
+        check (allFinite (out) && width > -35.0, "effect " + juce::String (type) + " is not wide (" + juce::String (width, 1) + " dB)");
+        check (nullDb (out, voice, 10000, 90000) > -30.0f, "effect " + juce::String (type) + " does nothing");
+    }
+}
+
+/** The doubler: two more takes that stay in tune on average, hold up in mono and do not comb like a chorus. */
+static void testDoubler()
+{
+    std::cout << "Doubler: pitch, mono sum, level\n";
+    const double sr = 48000.0;
+    const auto in = TestVoice::phrase (sr, { 57, 57, 57, 60, 60, 60, 64, 64 }, 0.6);
+    const int n = in.getNumSamples();
+    for (int mode = 0; mode < 2; ++mode)
+        for (int monitoring = 0; monitoring < 2; ++monitoring)
+        {
+            auto p = makeProcessor (sr);
+            setParam (*p, ids::inputMode, (float) mode);
+            setParam (*p, ids::monitoring, (float) monitoring);
+            setParam (*p, ids::doublerOn, 1.0f);
+            setParam (*p, ids::doublerLevel, 0.0f);
+            setParam (*p, ids::doublerSpread, 100.0f);
+            auto wet = run (*p, in);
+            const auto sum = wet;
+            for (int c = 0; c < 2; ++c) wet.addFrom (c, 0, in, c, 0, n, -1.0f);
+            // both takes on their own: near the lead's note, about as loud as the lead
+            for (int c = 0; c < 2; ++c)
+            {
+                const double got = noteOf (wet, (int) (0.8 * sr), (int) (1.1 * sr), sr, 57.0, c);
+                check (std::abs (got - 57.0) < 0.2, "take " + juce::String (c) + " sings " + juce::String (got, 2));
+                const float level = rmsDb (wet, 0, n, c) - rmsDb (in, 0, n, c);
+                check (std::abs (level) < 2.5f, "take " + juce::String (c) + " is " + juce::String (level, 1) + " dB off");
+            }
+            double across = 0.0, l = 1e-20, r = 1e-20, together = 0.0, alone = 1e-20;
+            for (int i = 4800; i < n; ++i)
+            {
+                across += (double) wet.getSample (0, i) * wet.getSample (1, i); l += std::pow ((double) wet.getSample (0, i), 2); r += std::pow ((double) wet.getSample (1, i), 2);
+                together += std::pow (0.5 * (sum.getSample (0, i) + sum.getSample (1, i)), 2); alone += std::pow ((double) in.getSample (0, i), 2);
+            }
+            const double same = across / std::sqrt (l * r), monoSum = 10.0 * std::log10 (together / alone);
+            std::cout << "  " << (mode ? "stereo " : "mono ") << (monitoring ? "mixing  " : "tracking") << ": takes correlate " << juce::String (same, 2) << ", mono sum " << juce::String (monoSum, 1) << " dB over the lead\n";
+            check (same < 0.9, "both takes are the same");
+            check (monoSum > -0.5 && monoSum < 5.0, "the mono sum collapses");
+        }
+}
+
+static void testLimiter()
+{
+    std::cout << "Limiter: never above its ceiling\n";
+    const double sr = 48000.0;
+    auto in = TestVoice::phrase (sr, { 45, 57, 64, 72 }, 0.5, 0.0, 20.0, true);
+    in.applyGain (3.0f);
+    for (float ceiling : { 0.0f, -3.0f, -12.0f })
+        for (int block : { 64, 333 })
+        {
+            auto p = makeProcessor (sr, block);
+            setParam (*p, ids::limiter, ceiling);
+            setParam (*p, ids::inputGain, 12.0f);
+            const auto out = run (*p, in, block);
+            check (peakDb (out) <= ceiling + 0.01f, "limiter lets " + juce::String (peakDb (out), 2) + " dB through at " + juce::String (ceiling));
+            check (rmsDb (out, 0, out.getNumSamples()) > ceiling - 20.0f, "limiter output too quiet");
+        }
+}
+
+/** Every parameter at random values, odd block sizes, several rates and layouts: finite, bounded output. */
+static void testStress()
+{
+    std::cout << "Stress: random settings, block sizes, rates, layouts\n";
+    juce::Random rng (99);
+    for (auto [sr, ins, outs] : { std::tuple<double, int, int> { 44100.0, 1, 1 }, { 48000.0, 1, 2 }, { 48000.0, 2, 2 }, { 96000.0, 2, 2 }, { 192000.0, 2, 2 }, { 22050.0, 2, 2 } })
+    {
+        auto p = std::make_unique<StVoxProcessor>();
+        p->setPlayConfigDetails (ins, outs, sr, 512);
+        p->prepareToPlay (sr, 512);
+        const auto voice = TestVoice::phrase (sr, { 48, 55, 60, 0, 67, 72, 50, 62 }, 0.25, 12.0, 20.0, true);
+        int pos = 0, limiterSince = -2;
+        for (int round = 0; round < 60; ++round)
+        {
+            for (auto* prm : p->getParameters())
+                if (rng.nextFloat() < 0.35f && prm != &p->param (ids::bypass)) prm->setValueNotifyingHost (rng.nextFloat());
+            if (round % 3 == 0) p->applyPendingChanges();
+            if (! isOn (*p, ids::limiterOn)) limiterSince = round;
+            for (int block : { 1, 7, 63, 64, 65, 333, 2048 })
+            {
+                juce::AudioBuffer<float> buf (juce::jmax (ins, outs), block);
+                for (int i = 0; i < block; ++i, pos = (pos + 1) % voice.getNumSamples())
+                    for (int c = 0; c < buf.getNumChannels(); ++c) buf.setSample (c, i, c < ins ? voice.getSample (0, pos) : 0.0f);
+                juce::MidiBuffer midi;
+                if (rng.nextFloat() < 0.4f) midi.addEvent (rng.nextBool() ? juce::MidiMessage::noteOn (1, 40 + rng.nextInt (50), (juce::uint8) 90) : juce::MidiMessage::noteOff (1, 40 + rng.nextInt (50)), rng.nextInt (block));
+                p->processBlock (buf, midi);
+                bool ok = allFinite (buf);
+                // + 24 dB of output gain behind the limiter; without it + 24 dB of input gain and every effect add up
+                const float most = isOn (*p, ids::limiterOn) && round > limiterSince + 1 ? 16.5f : 120.0f;
+                for (int c = 0; c < outs; ++c) ok = ok && buf.getMagnitude (c, 0, block) < most;
+                if (! ok) { check (false, "bad output at " + juce::String (sr) + " Hz, round " + juce::String (round) + ", peak " + juce::String (buf.getMagnitude (0, block))); return; }
+            }
+        }
+    }
+    // silence in, silence out (after the tails)
+    auto p = makeProcessor();
+    juce::AudioBuffer<float> silence (2, 48000);
+    silence.clear();
+    check (run (*p, silence).getMagnitude (0, 48000) < 1.0e-7f, "silence makes noise");
+}
+
+static void testSession()
+{
+    std::cout << "State, presets, locks, voicings\n";
+    auto p = makeProcessor();
+    juce::Random rng (4);
+    for (auto* prm : p->getParameters()) prm->setValueNotifyingHost (rng.nextFloat());
+    juce::MemoryBlock state;
+    p->getStateInformation (state);
+    auto q = makeProcessor();
+    q->setStateInformation (state.getData(), (int) state.getSize());
+    for (int i = 0; i < p->getParameters().size(); ++i)
+    {
+        auto* a = dynamic_cast<juce::RangedAudioParameter*> (p->getParameters()[i]);
+        auto* b = dynamic_cast<juce::RangedAudioParameter*> (q->getParameters()[i]);
+        check (std::abs (a->convertFrom0to1 (a->getValue()) - b->convertFrom0to1 (b->getValue())) < 0.02f, "state: " + a->getParameterID());
+    }
+    check (q->getLatencySamples() == p->getEngine().getLatencySamples() || q->getLatencySamples() == q->getEngine().getLatencySamples(), "latency after restoring");
+
+    // presets: every one loads, changes something and sounds
+    const auto voice = TestVoice::phrase (48000.0, { 57, 60, 64, 62 }, 0.4, 10.0, 20.0, true);
+    auto r = makeProcessor();
+    const auto& presets = r->presets.getPresets();
+    int factory = 0;
+    for (int i = 0; i < (int) presets.size(); ++i)
+    {
+        if (! presets[(size_t) i].isFactory) continue;
+        ++factory;
+        r->presets.loadPreset (i);
+        r->prepareToPlay (48000.0, 512);
+        const auto out = run (*r, voice);
+        const float level = rmsDb (out, 0, out.getNumSamples()) - rmsDb (voice, 0, voice.getNumSamples());
+        if (! allFinite (out) || std::abs (level) > 9.0f) std::cout << "  " << presets[(size_t) i].name << ": level " << juce::String (level, 1) << " dB\n";
+        check (allFinite (out) && std::abs (level) < 9.0f, "preset " + presets[(size_t) i].name);
+    }
+    std::cout << "  " << factory << " factory presets\n";
+
+    // locks: the key survives a preset, an unlocked group does not
+    setParam (*r, ids::root, 5.0f);
+    setParam (*r, ids::outputGain, 4.0f);
+    r->setLocked (Lock::key, true);
+    r->setLocked (Lock::output, false);
+    r->presets.loadPreset (0);
+    check (r->param (ids::root).convertFrom0to1 (r->param (ids::root).getValue()) > 4.5f, "the key lock does not hold");
+    check (std::abs (r->param (ids::outputGain).convertFrom0to1 (r->param (ids::outputGain).getValue())) < 0.01f, "an unlocked output gain survives a preset");
+    r->setLocked (Lock::key, false);
+    r->presets.loadPreset (0);
+    check (r->param (ids::root).getValue() < 0.01f, "an unlocked key survives a preset");
+
+    setParam (*r, ids::scale, 1.0f);
+    r->applyVoicing (0);
+    const auto s = r->readSettings();
+    check (s.harmonies.voices[0].on && s.harmonies.voices[1].on && s.harmonies.voices[0].interval == 2 && s.harmonies.voices[2].interval == 4 && ! s.harmonies.voices[4].on, "voicing");
+}
+
+/** Every factory preset: loads, leaves the locked settings alone, stays near the level of the dry voice, never overshoots. */
+static void testPresets()
+{
+    std::cout << "Factory presets: level against the dry voice, peaks, CPU\n";
+    constexpr double sr = 48000.0;
+    const auto in = TestVoice::phrase (sr, { 57, 60, 64, 62, 60, 57, 0, 59 }, 0.45, 20.0, 25.0, true);
+    const int n = in.getNumSamples();
+    auto p = makeProcessor (sr);
+    setParam (*p, ids::root, 9.0f);
+    setParam (*p, ids::scale, 2.0f);
+    juce::StringArray names;
+    for (int i = 0; i < (int) p->presets.getPresets().size(); ++i)
+    {
+        if (! p->presets.getPresets()[(size_t) i].isFactory) continue;
+        const auto name = p->presets.getPresets()[(size_t) i].name;
+        check (! names.contains (name), name + ": name used twice");
+        names.add (name);
+        p->presets.loadPreset (i);
+        check (choice (*p, ids::root) == 9 && choice (*p, ids::scale) == 2, name + " changed the key");
+        p->applyPendingChanges();
+        p->reset();
+        juce::MidiBuffer midi;
+        if (isOn (*p, ids::midiOn)) for (int k : { 57, 60, 64 }) midi.addEvent (juce::MidiMessage::noteOn (1, k, 0.8f), 10);
+        const auto before = juce::Time::getHighResolutionTicks();
+        const auto out = run (*p, in, 512, midi);
+        const double seconds = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - before);
+        const float level = 10.0f * std::log10 ((std::pow (10.0f, rmsDb (out, 0, n, 0) * 0.1f) + std::pow (10.0f, rmsDb (out, 0, n, 1) * 0.1f)) * 0.5f) - rmsDb (in, 0, n);
+        const float side = rmsDb (out, 0, n, 0) - rmsDb (out, 0, n, 1);
+        std::cout << "  " << name.paddedRight (' ', 22) << juce::String (level, 1).paddedLeft (' ', 6) << " dB, peak " << juce::String (peakDb (out), 1) << " dB, CPU " << juce::String (100.0 * seconds * sr / n, 1) << " %\n";
+        check (allFinite (out), name + " is not finite");
+        check (peakDb (out) < 0.05f, name + " overshoots: " + juce::String (peakDb (out), 2));
+        check (std::abs (level) < 3.0f, name + " is " + juce::String (level, 1) + " dB off the dry voice");
+        check (std::abs (side) < 2.5f, name + " leans to one side: " + juce::String (side, 1) + " dB");
+    }
+}
+
+/** Clicks and drags every control of every page: values move, gestures are balanced, undo brings everything back. */
+static void testUi()
+{
+    std::cout << "Editor: every control answers the mouse\n";
+    struct Gestures : juce::AudioProcessorListener
+    {
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override { ++changes; }
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+        void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int i) override { ++open[i]; ++begun; }
+        void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int i) override { --open[i]; }
+        std::map<int, int> open;
+        int begun = 0, changes = 0;
+    } gestures;
+    auto p = makeProcessor();
+    p->addListener (&gestures);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+    auto* editor = dynamic_cast<StVoxEditor*> (ed.get());
+    check (editor != nullptr, "no editor");
+    if (editor == nullptr) return;
+    ed->setSize (StVoxEditor::designWidth, StVoxEditor::designHeight);
+
+    int tried = 0;
+    auto act = [&] (juce::Component& c, juce::Point<float> at, juce::Point<float> by, int clicks = 1)
+    {
+        const auto now = juce::Time::getCurrentTime();
+        auto event = [&] (juce::Point<float> q, bool moved, bool down)
+        {
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), q, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                     &c, &c, now, at, now, clicks, moved);
+        };
+        c.mouseMove (event (at, false, false));
+        c.mouseDown (event (at, false, true));
+        if (! by.isOrigin()) for (float f : { 0.3f, 0.7f, 1.0f }) c.mouseDrag (event (at + by * f, true, true));
+        c.mouseUp (event (at + by, ! by.isOrigin(), true));
+        if (clicks == 2) c.mouseDoubleClick (event (at, false, true));
+        ++tried;
+    };
+    std::function<void (juce::Component&)> visit = [&] (juce::Component& c)
+    {
+        if (! c.isVisible() || c.getWidth() < 2 || c.getHeight() < 2) return;
+        const auto middle = c.getLocalBounds().toFloat().getCentre();
+        if (c.isEnabled())
+        {
+            if (auto* drag = dynamic_cast<DragControl*> (&c))
+            {
+                const int before = gestures.changes;
+                juce::ignoreUnused (drag);
+                const juce::Point<float> by (25.0f, 0.0f);
+                act (c, middle, by);
+                act (c, middle, by * -2.0f);
+                check (gestures.changes > before, "a slider on " + c.getParentComponent()->getLocalBounds().toString() + " does not move");
+                act (c, middle, {}, 2);
+            }
+            else if (dynamic_cast<TogglePill*> (&c) != nullptr || dynamic_cast<SlideSwitch*> (&c) != nullptr)
+            {
+                // twice: on and off again
+                const int before = gestures.changes;
+                for (int i = 0; i < 2; ++i) act (c, dynamic_cast<SlideSwitch*> (&c) != nullptr ? middle.withY (i == 0 ? 6.0f : (float) c.getHeight() - 6.0f) : middle, {});
+                check (gestures.changes > before, "a switch does nothing");
+            }
+            else if (dynamic_cast<ChoiceRow*> (&c) != nullptr || dynamic_cast<IconTabs*> (&c) != nullptr)
+            {
+                const int before = gestures.changes;
+                for (float f : { 0.9f, 0.1f }) act (c, { (float) c.getWidth() * f, (float) c.getHeight() - 10.0f }, {});
+                check (gestures.changes > before, "a choice does nothing");
+            }
+            else if (dynamic_cast<HarmonyStage*> (&c) != nullptr || dynamic_cast<PitchDisplay*> (&c) != nullptr || dynamic_cast<DynamicsDisplay*> (&c) != nullptr || dynamic_cast<SpectrumDisplay*> (&c) != nullptr)
+                for (float x = 10.0f; x < (float) c.getWidth(); x += 37.0f)
+                    for (float y = 70.0f; y < (float) c.getHeight(); y += 31.0f) act (c, { x, y }, { 14.0f, -9.0f });
+        }
+        for (int i = 0; i < c.getNumChildComponents(); ++i) visit (*c.getChildComponent (i));
+    };
+    auto settle = [] { CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.08, false); };      // timers and async updates
+    for (int section = 0; section < 3; ++section)
+        for (int module = 0; module < (section == 0 ? (int) style::Module::count : 1); ++module)
+        {
+            p->uiState.setProperty ("section", section, nullptr);
+            p->uiState.setProperty ("module", module, nullptr);
+            p->undoManager.clearUndoHistory();
+            ed.reset();
+            ed.reset (p->createEditor());
+            ed->setSize (StVoxEditor::designWidth, StVoxEditor::designHeight);
+            ed->setVisible (true);
+            settle();
+            visit (*ed);
+            settle();
+            run (*p, TestVoice::phrase (48000.0, { 57 }, 0.2));
+        }
+    for (auto& [index, count] : gestures.open) check (count == 0, "unbalanced gesture: " + p->getParameters()[index]->getName (64));
+    p->apvts.copyState();           // parameters reach the undo history on a timer: do it now
+    check (p->undoManager.canUndo(), "nothing to undo");
+    std::cout << "  " << tried << " clicks and drags, " << gestures.begun << " gestures, all closed\n";
+    ed.reset();
+    p->removeListener (&gestures);
+}
+
+/** The preset browser: groups, search, favourites that every window shares, stepping; and moving a module by its card. */
+static void testBrowser()
+{
+    std::cout << "Preset browser, favourites, dragging a module\n";
+    juce::PropertySet stars;
+    Favorites::testStore = &stars;
+    auto p = makeProcessor();
+    const auto& all = p->presets.getPresets();
+    auto named = [&all] (const char* name) { for (int i = 0; i < (int) all.size(); ++i) if (all[(size_t) i].isFactory && all[(size_t) i].name == name) return i; return -1; };
+    {
+        PresetBrowser b (*p);
+        const auto size = st::Popover::totalSize (PresetBrowser::panelWidth, PresetBrowser::panelHeight);
+        b.setSize (size.x, size.y);
+        check (b.getShown().size() == all.size(), "All does not show every preset");
+        b.showGroup ("Spoken");
+        check (b.getShown().size() == 2, "Spoken shows " + juce::String ((int) b.getShown().size()));
+        b.step (1);
+        check (p->presets.getCurrentIndex() == b.getShown()[0], "stepping does not load the first preset");
+        b.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        b.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        check (p->presets.getCurrentIndex() == b.getShown()[1], "the arrow keys do not stop at the end of the list");
+        b.setSearch ("harm GOSPEL");
+        check (b.getShown().size() == 1 && b.getShown()[0] == named ("Gospel Seventh"), "the search does not find a preset by name and category");
+        b.setSearch ("no such preset");
+        check (b.getShown().empty(), "the search finds nothing that isn't there");
+        b.step (1);                         // nothing to step to: must not crash
+        Favorites::set (all[(size_t) named ("Velvet Soul")], true);
+    }
+    {
+        auto other = makeProcessor();
+        PresetBrowser b (*other);
+        b.showGroup ("Favorites");
+        check (b.getShown().size() == 1 && b.getShown()[0] == named ("Velvet Soul"), "a favourite is not there in another window");
+    }
+    Favorites::testStore = nullptr;
+
+    // one click sets the key or the monitoring of every instance, and nothing else
+    {
+        auto q = makeProcessor(), r = makeProcessor();
+        setParam (*p, ids::root, 4.0f); setParam (*p, ids::scale, 1.0f); setParam (*p, ids::refPitch, 442.0f); setParam (*p, ids::monitoring, 0.0f); setParam (*p, ids::inputGain, 3.0f);
+        p->copyToAllInstances (Lock::key);
+        for (auto* x : { q.get(), r.get() })
+        {
+            check (choice (*x, ids::root) == 4 && choice (*x, ids::scale) == 1 && std::abs (raw (*x, ids::refPitch) - 442.0f) < 0.01f, "another instance did not take over the key");
+            check (x->isMixing() && std::abs (raw (*x, ids::inputGain)) < 0.01f, "copying the key changed something else");
+        }
+        p->copyToAllInstances (Lock::monitoring);
+        check (! q->isMixing() && ! r->isMixing(), "another instance did not take over the monitoring");
+    }
+
+    p->presets.loadPreset (0);
+    p->uiState.setProperty ("section", 0, nullptr);
+    p->undoManager.clearUndoHistory();
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+    ed->setSize (StVoxEditor::designWidth, StVoxEditor::designHeight);
+    auto& editor = dynamic_cast<StVoxEditor&> (*ed);
+    editor.driveFramesManually();
+    for (int i = 0; i < 30; ++i) editor.stepFrame (1.0 / 60.0);
+    ModuleCard* card = nullptr;
+    std::function<void (juce::Component&)> search = [&] (juce::Component& c)
+    {
+        if (auto* m = dynamic_cast<ModuleCard*> (&c); m != nullptr && m->getModule() == ModuleId::eq) card = m;
+        for (auto* child : c.getChildren()) search (*child);
+    };
+    search (*ed);
+    check (card != nullptr, "no EQ card");
+    if (card == nullptr) return;
+    const auto now = juce::Time::getCurrentTime();
+    const juce::Point<float> grip (60.0f, 24.0f);
+    const auto start = card->getPosition();
+    auto event = [&] (float x, bool moved)
+    {
+        // the card follows the pointer, so its own coordinates change while it is dragged
+        const juce::Point<float> at = grip.translated (x - (float) (card->getX() - start.x), 0.0f), down = grip.translated ((float) (start.x - card->getX()), 0.0f);
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, card, card, now, down, now, 1, moved);
+    };
+    card->mouseDown (event (0.0f, false));
+    for (float x = 0.0f; x >= -520.0f; x -= 20.0f) { card->mouseDrag (event (x, true)); editor.stepFrame (1.0 / 60.0); }
+    card->mouseUp (event (-520.0f, true));
+    for (int i = 0; i < 40; ++i) editor.stepFrame (1.0 / 60.0);
+    check (p->getModuleOrder().placeOf (ModuleId::eq) == 0, "the dragged card is at place " + juce::String (p->getModuleOrder().placeOf (ModuleId::eq)));
+    p->apvts.copyState();
+    check (p->undoManager.undo() && p->getModuleOrder().toNumber() == 0, "moving a module can't be undone");
+    for (int i = 0; i < 40; ++i) editor.stepFrame (1.0 / 60.0);
+    check (std::abs (card->getX() - start.x) <= 1, "the card does not go back to its place");
+}
+
+static void testCpu()
+{
+    std::cout << "CPU (one core, 512-sample blocks)\n";
+    for (double sr : { 48000.0, 96000.0 })
+        for (int full = 0; full < 2; ++full)
+        {
+            auto p = makeProcessor (sr);
+            if (full)
+            {
+                for (auto& id : { ids::tuneOn, ids::reverbOn, ids::delayOn, ids::modOn, ids::doublerOn }) setParam (*p, id, 1.0f);
+                setParam (*p, ids::essAmount, 50.0f); setParam (*p, ids::optoAmount, 50.0f); setParam (*p, ids::satMix, 50.0f); setParam (*p, ids::shapeDynamic, 50.0f);
+                setParam (*p, ids::gateOpen, -50.0f); setParam (*p, ids::shapeTilt, 2.0f);
+                for (int b = 1; b < 7; ++b) setParam (*p, ids::eq (b, "gain"), 3.0f);
+                for (int v = 0; v < limits::numVoices; ++v) setParam (*p, ids::voice (v, "on"), 1.0f);
+                for (int v = 0; v < limits::numVoices; ++v) setParam (*p, ids::voice (v, "formant"), 1.0f);
+            }
+            const auto in = TestVoice::phrase (sr, { 57, 60, 64, 62, 57, 60, 64, 62 }, 1.0, 10.0, 20.0, true);
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            run (*p, in);
+            const double ms = juce::Time::getMillisecondCounterHiRes() - start;
+            std::cout << "  " << sr << (full ? " Hz, everything on: " : " Hz, Init: ") << juce::String (100.0 * ms / (1000.0 * in.getNumSamples() / sr), 2) << " %\n";
+        }
+}
+
+static void writeWav (const juce::String& path, const juce::AudioBuffer<float>& audio, double sr)
+{
+    auto file = juce::File::getCurrentWorkingDirectory().getChildFile (path);
+    file.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+    if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (24)))
+        writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    std::cout << "wrote " << file.getFullPathName() << "\n";
+}
+
+static void renderFile (const juce::StringArray& args)
+{
+    const int at = args.indexOf ("--render");
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1])));
+    if (reader == nullptr) { std::cout << "can't read " << args[at + 1] << "\n"; return; }
+    juce::AudioBuffer<float> in (2, (int) reader->lengthInSamples);
+    reader->read (&in, 0, in.getNumSamples(), 0, true, true);
+    auto p = makeProcessor (reader->sampleRate);
+    for (int i = at + 3; i < args.size(); ++i)
+        if (args[i].containsChar ('=')) setParam (*p, args[i].upToFirstOccurrenceOf ("=", false, false), args[i].fromFirstOccurrenceOf ("=", false, false).getFloatValue());
+    p->prepareToPlay (reader->sampleRate, 512);
+    writeWav (args[at + 2], run (*p, in), reader->sampleRate);
+}
+
+int main (int argc, char** argv)
+{
+    juce::StringArray args (argv + 1, argc - 1);
+    if (args.contains ("--snapshot")) return runSnapshots (argc, argv);
+    juce::ScopedJuceInitialiser_GUI gui;
+    if (args.contains ("--render")) { renderFile (args); return 0; }
+    if (args.contains ("--pitch"))
+    {
+        // --pitch: the tracked pitch of the test phrase, one line per 8 ms
+        const double sr = 48000.0;
+        const auto in = TestVoice::phrase (sr, { 57, 60, 67, 64, 62, 57, 0, 55 }, 0.42, 28.0, 38.0, true);
+        auto p = makeProcessor (sr);
+        setParam (*p, ids::tuneOn, 1.0f);
+        setParam (*p, ids::tuneSpeed, 62.0f);
+        setParam (*p, ids::scale, 2.0f);
+        setParam (*p, ids::root, 9.0f);
+        run (*p, in);
+        auto& h = p->getEngine().tune.history;
+        for (uint32_t i = 0; i < h.getWritten(); ++i)
+        {
+            const auto f = h.read (i);
+            std::cout << juce::String ((double) i / h.getFrameRate(), 3) << "  in " << juce::String (f.inDb, 2) << "  out " << juce::String (f.outDb, 2) << "  target " << f.detDb << "\n";
+        }
+        return 0;
+    }
+    if (args.contains ("--voice"))
+    {
+        std::vector<double> notes;
+        for (int n : { 57, 59, 60, 64, 62, 57, 52, 55, 57, 60, 67, 64, 0, 62, 60, 57 }) notes.push_back (n);
+        writeWav (args[args.indexOf ("--voice") + 1], TestVoice::phrase (48000.0, notes, 0.45, 20.0, 30.0, true), 48000.0);
+        return 0;
+    }
+
+    auto wanted = [&] (const char* name) { return args.isEmpty() || args.contains (name); };
+    if (wanted ("transparency")) testTransparency();
+    if (wanted ("tune")) testTune();
+    if (wanted ("tracking")) testTracking();
+    if (wanted ("octaves")) testOctaves();
+    if (wanted ("harmonies")) testHarmonies();
+    if (wanted ("gate")) testGate();
+    if (wanted ("shape")) testShape();
+    if (wanted ("deesser")) testDeEsser();
+    if (wanted ("eq")) testEq();
+    if (wanted ("compressor")) { testCompressor(); testCompressorDetails(); }
+    if (wanted ("order")) testOrder();
+    if (wanted ("stereo")) testStereo();
+    if (wanted ("saturation")) testSaturation();
+    if (wanted ("effects")) testEffects();
+    if (wanted ("doubler")) testDoubler();
+    if (wanted ("limiter")) testLimiter();
+    if (wanted ("stress")) testStress();
+    if (wanted ("session")) testSession();
+    if (wanted ("presets")) testPresets();
+    if (wanted ("browser")) testBrowser();
+    if (wanted ("ui")) testUi();
+    if (wanted ("cpu")) testCpu();
+
+    std::cout << (failures == 0 ? "ALL PASSED\n" : juce::String (failures) + " FAILED\n");
+    return failures == 0 ? 0 : 1;
+}

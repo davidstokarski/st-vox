@@ -1,0 +1,285 @@
+#include "Harmonizer.h"
+
+namespace stvox
+{
+
+void Harmonizer::prepare (double sampleRate)
+{
+    fs = sampleRate;
+    ring.prepare ((int) (fs * 0.3) + 4096);
+    for (auto& s : states) s.psola.prepare (fs);
+    for (auto* pair : { &lowCut, &highCut })
+        for (auto& f : *pair) f.prepare (2);
+    lastLow = lastHigh = -1.0f;
+    reset();
+}
+
+void Harmonizer::reset() noexcept
+{
+    ring.reset();
+    marks.reset();
+    marksRead = 0;
+    for (auto& s : states)
+    {
+        s.psola.reset();
+        s.gain = 0.0f;
+        s.started = false;
+        s.level = 0.0f;
+    }
+    for (auto* pair : { &lowCut, &highCut })
+        for (auto& f : *pair) f.reset();
+    slowTarget = -1;
+    for (int v = 0; v < limits::numVoices; ++v) { meterNote[(size_t) v] = 0.0f; meterLevel[(size_t) v] = 0.0f; midiNote[(size_t) v] = -1; }
+}
+
+//==============================================================================
+void Harmonizer::noteOn (int n) noexcept
+{
+    for (int i = 0; i < numHeld; ++i)
+        if (held[(size_t) i] == n) return;
+    if (numHeld == 0) waitingForNew = true;        // the first key of a new chord replaces what Hold was sustaining
+    if (numHeld < (int) held.size()) held[(size_t) numHeld++] = n;
+    notesChanged = true;
+}
+
+void Harmonizer::noteOff (int n) noexcept
+{
+    for (int i = 0; i < numHeld; ++i)
+        if (held[(size_t) i] == n)
+        {
+            for (int j = i + 1; j < numHeld; ++j) held[(size_t) j - 1] = held[(size_t) j];
+            --numHeld;
+            notesChanged = true;
+            return;
+        }
+}
+
+void Harmonizer::allNotesOff() noexcept
+{
+    numHeld = 0;
+    numSung = 0;
+    notesChanged = true;
+}
+
+void Harmonizer::playbackStopped (const Params& p) noexcept
+{
+    if (p.hold) { numSung = numHeld = 0; notesChanged = true; }
+}
+
+void Harmonizer::assignVoices (const Params& p) noexcept
+{
+    const int most = p.unison ? limits::numVoices / juce::jmax (1, p.unisonVoices) : limits::numVoices;
+    auto add = [&] (int note)
+    {
+        for (int i = 0; i < numSung; ++i) if (sung[(size_t) i] == note) return;
+        if (numSung >= most)
+        {
+            const int drop = numSung - most + 1;                       // the oldest notes give way
+            for (int i = drop; i < numSung; ++i) sung[(size_t) (i - drop)] = sung[(size_t) i];
+            numSung -= drop;
+        }
+        sung[(size_t) numSung++] = note;
+    };
+    if (! p.hold || waitingForNew) numSung = 0;
+    waitingForNew = false;
+    for (int i = 0; i < numHeld; ++i) add (held[(size_t) i]);
+
+    // the voices that take part: the ones that are on (all eight if none is)
+    bool any = false;
+    for (auto& v : p.voices) any = any || v.on;
+    int taking[limits::numVoices], count = 0;
+    for (int v = 0; v < limits::numVoices; ++v)
+        if (p.voices[(size_t) v].on || ! any) taking[count++] = v;
+
+    int quota[limits::numVoices] {};
+    for (int i = 0; i < numSung; ++i)
+        quota[i] = p.unison ? p.unisonVoices : count / numSung + (i < count % numSung ? 1 : 0);
+
+    std::array<int, limits::numVoices> next;
+    next.fill (-1);
+    int used[limits::numVoices] {};
+    // a voice stays on its note while the note still has room for it
+    for (int k = 0; k < count; ++k)
+        for (int i = 0; i < numSung; ++i)
+            if (states[(size_t) taking[k]].note == sung[(size_t) i] && used[i] < quota[i]) { next[(size_t) taking[k]] = sung[(size_t) i]; ++used[i]; break; }
+    int i = 0;
+    for (int k = 0; k < count; ++k)
+    {
+        if (next[(size_t) taking[k]] >= 0) continue;
+        for (int tries = 0; tries < numSung; ++tries, i = (i + 1) % numSung)
+            if (used[i] < quota[i]) break;
+        if (numSung == 0 || used[i] >= quota[i]) break;
+        next[(size_t) taking[k]] = sung[(size_t) i];
+        ++used[i];
+        i = (i + 1) % numSung;
+    }
+
+    // voices that share a note are detuned evenly across the spread
+    for (int s = 0; s < numSung; ++s)
+    {
+        int members[limits::numVoices], m = 0;
+        for (int v = 0; v < limits::numVoices; ++v) if (next[(size_t) v] == sung[(size_t) s]) members[m++] = v;
+        for (int k = 0; k < m; ++k)
+            states[(size_t) members[k]].detune = m > 1 ? ((k & 1) ? 1.0f : -1.0f) * (1.0f - (float) (k / 2) / (float) juce::jmax (1, (m + 1) / 2)) : 0.0f;
+    }
+    for (int v = 0; v < limits::numVoices; ++v)
+    {
+        auto& s = states[(size_t) v];
+        if (s.note < 0 && next[(size_t) v] >= 0) s.started = false;        // sing the first note right away, no glide
+        s.note = next[(size_t) v];
+        midiNote[(size_t) v] = s.note;
+    }
+}
+
+void Harmonizer::wander (State& s, int n) noexcept
+{
+    s.wait -= n;
+    if (s.wait <= 0)
+    {
+        s.wait = (int) (fs * (0.16 + 0.34 * random.nextFloat()));
+        s.pitchGoal = random.nextFloat() * 2.0f - 1.0f;
+        s.timeGoal = random.nextFloat();
+    }
+    const float k = (float) n / (float) (fs * 0.14);
+    s.pitchNow += juce::jmin (1.0f, k) * (s.pitchGoal - s.pitchNow);
+    s.timeNow += juce::jmin (1.0f, k * 0.5f) * (s.timeGoal - s.timeNow);
+}
+
+bool Harmonizer::isActive (const Params& p) const noexcept
+{
+    if (! p.on) return false;
+    if (p.midi) return true;
+    for (auto& v : p.voices) if (v.on) return true;
+    return false;
+}
+
+void Harmonizer::process (const float* in, int n, const MarkTrack& source, int markDelay, const Params& p, int soloMask, float* outL, float* outR) noexcept
+{
+    juce::FloatVectorOperations::clear (outL, n);
+    juce::FloatVectorOperations::clear (outR, n);
+    ring.write (in, n);
+
+    // the lead's marks, moved to where they are in this signal, with the pitch they vibrate around
+    for (marksRead = juce::jmax (marksRead, source.oldest()); marksRead < source.size(); ++marksRead)
+    {
+        Mark m = source[marksRead];
+        const float seconds = m.period / (float) fs;
+        m.time += markDelay;
+        if (m.voiced)
+        {
+            if (m.target != slowTarget) { slowNote = m.note; slowGain = 0.0f; }
+            slowTarget = m.target;
+            slowGain += seconds;
+            // quick at first, then slow: the first moments set the pitch, later movement counts as vibrato
+            const float time = juce::jlimit (0.03f, 0.22f, slowGain);
+            slowNote += (1.0f - std::exp (-seconds / time)) * (m.note - slowNote);
+            m.centre = slowNote;
+        }
+        else slowTarget = -1;
+        marks.add (m);
+    }
+
+    int setup = (p.midi ? 1 : 0) | (p.hold ? 2 : 0) | (p.unison ? 4 : 0) | (p.unisonVoices << 4);
+    for (int v = 0; v < limits::numVoices; ++v) if (p.voices[(size_t) v].on) setup |= 1 << (12 + v);
+    if (setup != lastSetup) { lastSetup = setup; notesChanged = true; }
+    if (p.midi && notesChanged) { assignVoices (p); notesChanged = false; }
+    if (! p.midi)
+        for (int v = 0; v < limits::numVoices; ++v) { states[(size_t) v].note = -1; midiNote[(size_t) v] = -1; }
+
+    bool any = false;
+    const double t0 = (double) (ring.end() - n - latency);
+    bool noneOn = true;
+    for (auto& v : p.voices) noneOn = noneOn && ! v.on;
+
+    for (int v = 0; v < limits::numVoices; ++v)
+    {
+        auto& s = states[(size_t) v];
+        const auto& voice = p.voices[(size_t) v];
+        bool sings = p.on && (p.midi ? s.note >= 0 && (voice.on || noneOn) : voice.on);
+        if (soloMask != 0 && ((soloMask >> v) & 1) == 0) sings = false;
+        const float goal = sings ? voice.gain * p.level : 0.0f;
+
+        if (goal <= 0.0f && s.gain < 1.0e-5f)
+        {
+            if (s.started) { s.psola.reset(); s.started = false; }
+            s.gain = 0.0f;
+            s.level = 0.0f;
+            meterNote[(size_t) v] = 0.0f;
+            meterLevel[(size_t) v] = 0.0f;
+            continue;
+        }
+        any = true;
+        wander (s, n);
+
+        VoiceSettings settings;
+        settings.formant = p.formants ? std::exp2 (voice.formant / 12.0f) : 1.0f;
+        settings.unvoicedGain = 0.65f;
+        const float spreadTime = 0.25f + 0.75f * (float) ((v * 5) % 8) / 7.0f;         // every voice has its own lateness
+        settings.delay = (double) (p.randomTime * (0.6f * spreadTime + 0.4f * s.timeNow) * 0.030f) * fs;
+
+        const float cents = p.randomPitch * s.pitchNow * 24.0f + (p.midi ? s.detune * p.spread : 0.0f);
+        float note = 0.0f;
+        float mono[64] {};
+        s.psola.render (ring, marks, t0, mono, n, settings, [&] (const Mark& m, double)
+        {
+            if (! m.voiced) { note = 0.0f; return 1.0f; }
+            float semis;
+            if (p.midi) semis = (float) s.note - (p.snap ? m.note : m.centre);
+            else
+            {
+                semis = (float) (intervalToSemitones (m.target, voice.interval, p.scale, p.mask) + 12 * voice.octave);
+                if (p.snap) semis += (float) m.target - m.note;
+            }
+            if (! s.started) { s.started = true; s.semitones = semis; }
+            else s.semitones += (1.0f - std::exp (-m.period / (float) (fs * 0.012))) * (semis - s.semitones);
+            note = m.note + s.semitones;
+            return std::exp2 ((s.semitones + cents * 0.01f) / 12.0f);
+        });
+        if (note > 0.0f) meterNote[(size_t) v] = note;
+
+        // level and position glide across the block
+        const float k = juce::jmin (1.0f, (float) n / (float) (fs * (goal > s.gain ? 0.012 : 0.05)));
+        const float g1 = s.gain + k * (goal - s.gain);
+        const float panGoal = juce::jlimit (-1.0f, 1.0f, voice.pan * p.width);
+        const float p1 = s.pan + juce::jmin (1.0f, (float) n / (float) (fs * 0.02)) * (panGoal - s.pan);
+        const auto [l0, r0] = st::dsp::equalPowerPan (s.pan);
+        const auto [l1, r1] = st::dsp::equalPowerPan (p1);
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = (float) (i + 1) / (float) n;
+            const float x = mono[i] * (s.gain + a * (g1 - s.gain));
+            peak = juce::jmax (peak, std::abs (x));
+            outL[i] += x * (l0 + a * (l1 - l0));
+            outR[i] += x * (r0 + a * (r1 - r0));
+        }
+        s.gain = g1;
+        s.pan = p1;
+        s.level = juce::jmax (peak, s.level * std::exp (-(float) n / (float) (fs * 0.15)));
+        meterLevel[(size_t) v] = s.level;
+        if (s.level < 1.0e-4f) meterNote[(size_t) v] = 0.0f;
+    }
+
+    if (! any) return;
+    if (! juce::exactlyEqual (p.lowCut, lastLow))
+    {
+        lastLow = p.lowCut;
+        lowCut[0].setParameters (st::dsp::BiquadType::highPass, fs, lastLow, 0.5412);
+        lowCut[1].setParameters (st::dsp::BiquadType::highPass, fs, lastLow, 1.3066);
+    }
+    if (! juce::exactlyEqual (p.highCut, lastHigh))
+    {
+        lastHigh = p.highCut;
+        const double f = juce::jmin ((double) lastHigh, fs * 0.45);
+        highCut[0].setParameters (st::dsp::BiquadType::lowPass, fs, f, 0.5412);
+        highCut[1].setParameters (st::dsp::BiquadType::lowPass, fs, f, 1.3066);
+    }
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        float* x = ch == 0 ? outL : outR;
+        if (lastLow > 20.5f) for (auto& f : lowCut) for (int i = 0; i < n; ++i) x[i] = f.processSample (ch, x[i]);
+        if (lastHigh < 19900.0f) for (auto& f : highCut) for (int i = 0; i < n; ++i) x[i] = f.processSample (ch, x[i]);
+    }
+}
+
+} // namespace stvox

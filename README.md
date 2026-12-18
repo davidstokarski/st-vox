@@ -1,0 +1,98 @@
+# ST Vox
+
+A complete vocal chain in one window: pitch correction, gate, automatic EQ, de-esser, EQ, compressor and saturation,
+eight harmony voices that follow the key or a MIDI keyboard, and delay, reverb, modulation and a doubler behind them.
+Every module has a live picture on its card and a full-width display you can work in, so you always see what it does to
+the voice. It is part of the ST family, built on [st-shell](https://github.com/davidstokarski/st-shell): the same
+header, presets, A/B, undo, multi-view and design language as [ST Comp](https://github.com/davidstokarski/st-comp),
+[ST EQ](https://github.com/davidstokarski/st-eq), [ST Sat](https://github.com/davidstokarski/st-sat) and
+[ST Master](https://github.com/davidstokarski/st-master).
+
+![ST Vox](docs/screenshot.png)
+
+**Download (macOS, Apple Silicon + Intel):**
+[ST-Vox-macOS.zip](https://github.com/davidstokarski/st-vox/releases/latest/download/ST-Vox-macOS.zip).
+Copy `ST Vox.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST Vox.component` to `~/Library/Audio/Plug-Ins/Components/`.
+The builds are ad-hoc signed. If macOS blocks them, run
+`xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ST Vox.vst3" ~/Library/Audio/Plug-Ins/Components/"ST Vox.component"`.
+
+## Quick start
+
+1. Put ST Vox on the vocal track. Leave **Voice** on Mono for a single voice; Stereo is for doubles, groups and finished stems.
+2. Set the song's **Key** at the top right. Tune corrects to it and the harmonies follow it.
+3. Click the preset name and try a few: the list stays open while you listen, and the star keeps favorites for every
+   project. Or switch modules on one by one; a click on a card opens its controls and its display.
+4. Open **Shape**, click **Analyze** and play about ten seconds of the vocal. Then choose a target.
+5. Go to **Harmonies**, pick a voicing at the top, and drag the heads: left and right is pan, up and down is level.
+6. Recording through it? Switch **Monitoring** to Tracking for low latency, and back to Mixing afterwards.
+
+## Correction
+
+The seven modules run in the order of their cards, and the order is yours: **drag a card** (or right-click it) to put, say,
+the compressor in front of the EQ. Tune always comes first, because the harmonies sing what it hears. **More** on a card
+opens the settings that are rarely needed.
+
+- **Tune** moves notes to the scale. **Attack** is the speed, **Tolerance** leaves notes alone that are close enough,
+  **Humanize** lets vibrato and drift live on long notes. **Pitch** transposes (semitones in Chromatic, scale steps
+  otherwise), **Formant** changes the vocal colour without the pitch. With Attack at 0 only those two work.
+  Click the keys beside the display, or the pencil next to Key, to take single notes out of the scale.
+- **Gate** opens above one threshold and closes below a second, lower one. Drag both in the display. **Depth** decides whether
+  it closes completely or only turns the pauses down.
+- **Shape** learns the average spectrum of the voice and works out the EQ that brings it to one of nine targets.
+  **Dynamics** evens out resonances and harsh syllables from moment to moment (Mixing only).
+- **De-Esser** compares the sibilant band with the whole voice, so it works the same on quiet and loud lines. Drag the
+  band in the display, or click **Listen**.
+- **EQ**: eight bands. Drag a point, wheel for Q, double-click to reset. **Gain Scale** turns the whole curve up or down.
+- **Compressor**: **Opto** (smooth, with tube colour), **FET** (fast and forward), **Multi** (three bands pulled
+  together from above and below). The level is made up automatically. **Mix** blends the dry voice back in for parallel
+  compression; under More are **Attack**, **Release**, **Ignore Below** (so plosives can't pump it) and **Tube**.
+- **Saturation**: Tape, Tube or Digital, 4x oversampled and level-matched. Below **Low Cut** the voice stays clean.
+
+## Harmonies
+
+![Harmonies](docs/harmonies.png)
+
+Four pairs of voices, sung by the corrected lead. A voicing sets the intervals of all four; every pair has its own
+interval, octave, level, pan and formant. **Edit** switches between both voices together and one side at a time.
+
+- **Vary Pitch** and **Vary Time** give each voice its own small pitch and timing drift, like separate takes.
+- **Snap to scale** keeps the voices on scale notes while the lead slides between them.
+- **MIDI** lets the voices sing the notes you play. **Hold** keeps the last chord, **Unison** puts several detuned voices
+  on each note. In Logic use *ST Vox (MIDI)* from the *MIDI-controlled Effects* (an Audio Unit only receives MIDI there)
+  and choose the vocal track as its side chain; in other hosts route a MIDI track to ST Vox.
+- With **Mute lead** only the harmonies and their effects play.
+
+## Effects
+
+![Effects](docs/effects.png)
+
+- **Delay**: Analog, Multitap, Tape, and Dual with separate times left and right. Times are note values or free.
+- **Reverb**: Hall, Plate and Ambience.
+- **Modulation**: Chorus, Flanger and Phaser.
+- **Doubler**: two more takes of the lead, sung again by ST Vox instead of delayed copies. Each drifts in pitch and time on
+  its own, so the sum doesn't sound like a chorus and holds up in mono. **Timbre** makes one take smaller, one bigger.
+- Below the line is where the sound goes: how much of the **Lead** and the **Harmonies** an effect gets, and how much of it
+  goes on **To Reverb**, so echoes and takes sit in the same room. **Duck** turns delay or reverb down while the lead sings.
+
+## Good to know
+
+- **Latency** at 48 kHz, reported to the host: Mixing 69.6 ms; Tracking 2.3 ms, about 10 ms more while Tune is
+  on. Mono and stereo are the same. It never changes when you turn a knob, only with these switches.
+- Everything works in stereo too. A stereo voice is tuned as one and keeps its image; the harmonies sing its middle.
+- **Several instances**: move the mouse to the bar at the top, and the small copy symbol beside **Monitoring** and **Key**
+  sets every other ST Vox in the session the same way. One click puts the whole song into Tracking and back.
+- **Locks**: presets leave everything with a closed lock alone. Input, voice, monitoring and key are locked at first.
+  The padlocks appear while the mouse is over the bar.
+- Controls: Shift for fine, double-click or Option-click to reset, Command-click to type a value, right-click for more.
+- CPU at 48 kHz on an Apple Silicon Mac: 0.2 % of a core for Init, about 4.5 % with everything on.
+
+## Build
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTVOX_BUILD_TESTS=ON && cmake --build build
+./build/tests/StVoxPluginTests_artefacts/Release/StVoxPluginTests                 # tests (add names to run only some)
+./build/tests/StVoxPluginTests_artefacts/Release/StVoxPluginTests --snapshot out   # editor snapshots
+auval -v aufx Stvx StAu && auval -v aumf Stvx StAu
+```
+
+Uses `../st-shell` when present (else fetches it) and JUCE from `../.st-deps`. Release: `scripts/release.sh`.

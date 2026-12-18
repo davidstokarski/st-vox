@@ -1,0 +1,231 @@
+// Editor snapshots: StVoxPluginTests --snapshot <dir> renders the editor in its important states as PNGs (2x).
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "ui/Strip.h"
+#include "Voice.h"
+
+int runSnapshots (int argc, char** argv);
+
+using namespace stvox;
+
+namespace
+{
+void setParam (StVoxProcessor& p, const juce::String& id, float plain)
+{
+    auto& prm = p.param (id);
+    prm.setValueNotifyingHost (prm.convertTo0to1 (plain));
+}
+
+/** A synthetic singer, streamed block by block in a loop. */
+void feed (StVoxProcessor& p, int blocks, int blockSize, bool midiChord = false)
+{
+    static const auto song = TestVoice::phrase (48000.0, { 57, 59, 60, 64, 62, 57, 0, 55, 57, 60, 67, 64, 62, 60, 59, 57, 0 }, 0.42, 28.0, 38.0, true);
+    static int at = 0;
+    juce::AudioBuffer<float> buf (2, blockSize);
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::MidiBuffer midi;
+        if (midiChord && b == 0) for (int n : { 57, 60, 64, 69 }) midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+        for (int i = 0; i < blockSize; ++i)
+        {
+            for (int c = 0; c < 2; ++c) buf.setSample (c, i, song.getSample (c, at));
+            at = (at + 1) % song.getNumSamples();
+        }
+        p.processBlock (buf, midi);
+    }
+}
+
+struct Snapshotter : juce::Timer
+{
+    struct Job
+    {
+        std::function<void()> setup;
+        juce::String name;
+        float scale = 1.0f;
+        Section section = Section::correction;
+        style::Module module = style::Module::tune;
+        std::function<void (StVoxEditor&)> afterOpen = {};
+        int ticks = 60;
+        bool midi = false;
+    };
+    StVoxProcessor& p;
+    juce::File dir;
+    std::vector<Job> jobs;
+    size_t index = 0;
+    int ticks = 0;
+    bool opened = false;
+    std::unique_ptr<juce::AudioProcessorEditor> ed;
+
+    Snapshotter (StVoxProcessor& proc, juce::File d) : p (proc), dir (d) {}
+
+    void timerCallback() override
+    {
+        if (ed == nullptr)
+        {
+            if (index >= jobs.size()) { stopTimer(); juce::JUCEApplicationBase::quit(); return; }
+            const auto& job = jobs[index];
+            for (int l = 0; l < (int) Lock::count; ++l) p.setLocked ((Lock) l, false);      // a full reset between jobs
+            p.presets.loadPreset (0);
+            for (int l = 0; l < (int) Lock::count; ++l) p.setLocked ((Lock) l, ((defaultLocks >> l) & 1) != 0);
+            p.clearShapeAnalysis();
+            p.uiState.setProperty ("section", (int) job.section, nullptr);
+            p.uiState.setProperty ("module", (int) job.module, nullptr);
+            for (int m = 0; m < (int) style::Module::count; ++m) p.uiState.removeProperty ("more_" + juce::String (m), nullptr);
+            setParam (p, ids::bypass, 0.0f);
+            setParam (p, ids::root, 9.0f);
+            setParam (p, ids::scale, 2.0f);
+            if (job.setup) job.setup();
+            p.applyPendingChanges();
+            ed.reset (p.createEditor());
+            ed->setSize (juce::roundToInt ((float) StVoxEditor::designWidth * job.scale), juce::roundToInt ((float) StVoxEditor::designHeight * job.scale));
+            feed (p, 600, 512, job.midi);
+            p.storeShapeAnalysis();
+            ticks = 0;
+            opened = false;
+        }
+
+        feed (p, 2, 400);
+        if (! opened && ticks > 6 && jobs[index].afterOpen)
+            if (auto* e = dynamic_cast<StVoxEditor*> (ed.get())) { jobs[index].afterOpen (*e); opened = true; }
+
+        if (++ticks > jobs[index].ticks)
+        {
+            auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+            auto file = dir.getChildFile (jobs[index].name.replace ("docs_", "") + ".png");
+            file.deleteFile();
+            juce::FileOutputStream out (file);
+            juce::PNGImageFormat().writeImageToStream (img, out);
+            std::cout << "wrote " << file.getFullPathName() << "\n";
+            ed.reset();
+            ++index;
+        }
+    }
+};
+
+juce::File snapshotDir;
+juce::StringArray only;
+
+struct SnapshotApp : juce::JUCEApplicationBase
+{
+    std::unique_ptr<StVoxProcessor> proc;
+    std::unique_ptr<Snapshotter> snap;
+    std::unique_ptr<StVoxProcessor> second;          // with it "for all instances" appears beside Monitoring and Key
+
+    const juce::String getApplicationName() override { return "StVoxSnapshots"; }
+    const juce::String getApplicationVersion() override { return "1"; }
+    bool moreThanOneInstanceAllowed() override { return true; }
+    void anotherInstanceStarted (const juce::String&) override {}
+    void suspended() override {}
+    void resumed() override {}
+    void systemRequestedQuit() override { quit(); }
+    void unhandledException (const std::exception*, const juce::String&, int) override {}
+    void shutdown() override { snap.reset(); second.reset(); proc.reset(); }
+
+    void initialise (const juce::String&) override
+    {
+        proc = std::make_unique<StVoxProcessor>();
+        auto& p = *proc;
+        p.setPlayConfigDetails (2, 2, 48000.0, 512);
+        p.prepareToPlay (48000.0, 512);
+        snapshotDir.createDirectory();
+
+        static juce::PropertySet stars;                     // leave the user's favourites alone
+        Favorites::testStore = &stars;
+        for (auto& preset : p.presets.getPresets()) if (juce::StringArray { "Polished Pop", "Velvet Soul", "Octave Bed" }.contains (preset.name)) Favorites::set (preset, true);
+
+        using style::Module;
+        snap = std::make_unique<Snapshotter> (p, snapshotDir);
+        auto add = [this] (Snapshotter::Job j) { if (only.isEmpty() || std::any_of (only.begin(), only.end(), [&] (auto& s) { return j.name.contains (s); })) snap->jobs.push_back (std::move (j)); };
+
+        auto chain = [&p]
+        {
+            setParam (p, ids::tuneOn, 1.0f);           setParam (p, ids::tuneSpeed, 62.0f);      setParam (p, ids::tuneHumanize, 35.0f);
+            setParam (p, ids::gateOpen, -38.0f);       setParam (p, ids::gateClose, -46.0f);
+            setParam (p, ids::shapeAmount, 80.0f);     setParam (p, ids::shapeDynamic, 45.0f);   setParam (p, ids::shapeTarget, 2.0f);
+            setParam (p, ids::essAmount, 55.0f);
+            setParam (p, ids::eq (0, "on"), 1.0f);     setParam (p, ids::eq (2, "gain"), -3.5f); setParam (p, ids::eq (4, "gain"), 2.5f); setParam (p, ids::eq (6, "gain"), 4.0f);
+            setParam (p, ids::optoAmount, 52.0f);      setParam (p, ids::compTube, 30.0f);
+            setParam (p, ids::satMix, 35.0f);          setParam (p, ids::satDrive, 60.0f);       setParam (p, ids::satLowCut, 180.0f);
+        };
+        auto voicing = [&p] (int i) { p.applyVoicing (i); setParam (p, ids::voice (4, "pan"), -100.0f); };
+        auto wet = [&p]
+        {
+            setParam (p, ids::delayOn, 1.0f);   setParam (p, ids::delayPingPong, 1.0f); setParam (p, ids::delayFeedback, 55.0f); setParam (p, ids::delayDuck, 50.0f);
+            setParam (p, ids::reverbOn, 1.0f);  setParam (p, ids::modOn, 1.0f);         setParam (p, ids::doublerOn, 1.0f);
+        };
+
+        auto preset = [&p] (const char* name)
+        {
+            const auto& all = p.presets.getPresets();
+            for (int i = 0; i < (int) all.size(); ++i) if (all[(size_t) i].isFactory && all[(size_t) i].name == name) p.presets.loadPreset (i);
+        };
+        add ({ {}, "01_default", 1.0f });
+        add ({ chain, "02_tune", 1.0f });
+        add ({ chain, "03_gate", 1.0f, Section::correction, Module::gate });
+        add ({ [=, &p] { chain(); p.startShapeAnalysis(); }, "04_shape", 1.0f, Section::correction, Module::shape });
+        add ({ {}, "05_shape_unknown", 1.0f, Section::correction, Module::shape });
+        add ({ {}, "06_shape_listening", 1.0f, Section::correction, Module::shape, [&p] (StVoxEditor&) { p.startShapeAnalysis(); } });
+        add ({ chain, "07_deess", 1.0f, Section::correction, Module::deEsser });
+        add ({ chain, "08_eq", 1.0f, Section::correction, Module::eq });
+        add ({ chain, "09_comp", 1.0f, Section::correction, Module::compressor });
+        add ({ [=, &p] { chain(); setParam (p, ids::compType, 1.0f); setParam (p, ids::fetAmount, 65.0f); }, "10_comp_fet", 1.0f, Section::correction, Module::compressor });
+        add ({ [=, &p] { chain(); setParam (p, ids::compType, 2.0f); setParam (p, ids::multiAmount, 65.0f); }, "11_comp_multi", 1.0f, Section::correction, Module::compressor });
+        add ({ chain, "12_saturate", 1.0f, Section::correction, Module::saturation });
+        add ({ {}, "13_harmonies_empty", 1.0f, Section::harmonies });
+        add ({ [=] { chain(); voicing (3); }, "14_harmonies", 1.0f, Section::harmonies });
+        add ({ [=, &p]
+        {
+            voicing (4);
+            setParam (p, ids::pairLink (1), 0.0f);
+            setParam (p, ids::voice (3, "interval"), 5.0f);
+            setParam (p, ids::midiOn, 1.0f);
+            setParam (p, ids::midiUnison, 1.0f);
+        }, "15_harmonies_midi", 1.0f, Section::harmonies, Module::tune, {}, 60, true });
+        add ({ {}, "16_effects_off", 1.0f, Section::effects });
+        add ({ [=, &p] { wet(); setParam (p, ids::modType, 1.0f); }, "17_effects", 1.0f, Section::effects });
+        add ({ [=, &p]
+        {
+            wet();
+            setParam (p, ids::delayType, 1.0f); setParam (p, ids::reverbType, 2.0f); setParam (p, ids::delaySync, 0.0f); setParam (p, ids::reverbDuck, 50.0f);
+        }, "18_effects_multitap", 1.0f, Section::effects });
+        add ({ [=, &p] { wet(); setParam (p, ids::delayType, 3.0f); setParam (p, ids::inputMode, 1.0f); setParam (p, ids::modSync, 1.0f); }, "19_effects_dual_stereo", 1.0f, Section::effects });
+        add ({ chain, "20_scale_editor", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { e.openScaleEditor(); } });
+        add ({ [=, &p] { chain(); setParam (p, ids::bypass, 1.0f); }, "21_bypass", 1.0f });
+        add ({ chain, "22_small_eq", 0.75f, Section::correction, Module::eq });
+        add ({ [=] { chain(); voicing (4); }, "23_small_harmonies", 0.75f, Section::harmonies });
+        add ({ chain, "24_small_tune", 0.75f });
+        add ({ [=, &p] { setParam (p, ids::inputMode, 1.0f); voicing (4); }, "25_harmonies_stereo", 1.0f, Section::harmonies });
+        add ({ [=, &p] { chain(); p.uiState.setProperty ("more_5", true, nullptr); }, "27_comp_more", 1.0f, Section::correction, Module::compressor });
+        add ({ [=, &p] { chain(); p.uiState.setProperty ("more_1", true, nullptr); }, "28_gate_more", 1.0f, Section::correction, Module::gate });
+        add ({ [=, &p]
+        {
+            chain();
+            auto order = p.getModuleOrder();
+            order.move (Module::compressor, 1);
+            order.move (Module::saturation, 2);
+            p.setModuleOrder (order);
+        }, "29_reordered", 1.0f, Section::correction, Module::compressor, [] (StVoxEditor& e) { e.getUtility().reveal(); } });
+        add ({ [=] { preset ("Velvet Soul"); }, "30_presets", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { e.openPresets(); } });
+        add ({ [=] { preset ("Octave Bed"); }, "31_presets_search", 1.0f, Section::harmonies, Module::tune, [] (StVoxEditor& e) { e.openPresets(); e.getPresetBrowser()->setSearch ("oct"); } });
+        add ({ [=, this] { chain(); second = std::make_unique<StVoxProcessor>(); }, "32_two_instances", 1.0f, Section::correction, Module::shape, [] (StVoxEditor& e) { e.getUtility().reveal(); } });
+        add ({ chain, "26_multiview", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { e.openMultiView(); } });
+        // the pictures in docs/: --snapshot docs docs_
+        add ({ [=, &p] { preset ("Polished Pop"); p.startShapeAnalysis(); }, "docs_screenshot", 1.0f, Section::correction, Module::tune });
+        add ({ [=] { preset ("Full Triad"); }, "docs_harmonies", 1.0f, Section::harmonies });
+        add ({ [=] { preset ("Polished Pop"); }, "docs_effects", 1.0f, Section::effects });
+        snap->startTimerHz (60);
+    }
+};
+
+juce::JUCEApplicationBase* createSnapshotApp() { return new SnapshotApp(); }
+}
+
+int runSnapshots (int argc, char** argv)
+{
+    juce::StringArray args (argv + 1, argc - 1);
+    const int at = args.indexOf ("--snapshot") + 1;
+    snapshotDir = juce::File (args[at]);
+    for (int i = at + 1; i < args.size(); ++i) only.add (args[i]);
+    juce::JUCEApplicationBase::createInstance = &createSnapshotApp;
+    return juce::JUCEApplicationBase::main (argc, (const char**) argv);
+}
