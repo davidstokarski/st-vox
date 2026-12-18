@@ -6,7 +6,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Voice.h"
-#include <CoreFoundation/CoreFoundation.h>
+#include <st_shell/testing/st_test_app.h>
 #include <map>
 
 using namespace stvox;
@@ -1233,7 +1233,7 @@ static void testUi()
         }
         for (int i = 0; i < c.getNumChildComponents(); ++i) visit (*c.getChildComponent (i));
     };
-    auto settle = [] { CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.08, false); };      // timers and async updates
+    auto settle = [] { st::pumpMessages (0.08); };      // timers and async updates
     for (int section = 0; section < 3; ++section)
         for (int module = 0; module < (section == 0 ? (int) style::Module::count : 1); ++module)
         {
