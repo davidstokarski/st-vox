@@ -3,6 +3,15 @@
 namespace stvox
 {
 
+void paintDisplay (juce::Graphics& g, juce::Rectangle<float> r)
+{
+    const auto& t = st::Theme::get();
+    juce::ColourGradient base (t.bg1.interpolatedWith (t.displayTop, 0.36f), 0.0f, r.getY(), t.silkWell, 0.0f, r.getBottom(), false);
+    base.addColour (0.5, t.bg0.interpolatedWith (t.bg1, 0.2f));
+    g.setGradientFill (base);
+    g.fillRect (r);
+}
+
 //==============================================================================
 TimeCell::SyncTag::SyncTag (StVoxProcessor& p, const juce::String& id) : ParameterControl (p.param (id), &p.undoManager)
 {
@@ -13,9 +22,9 @@ TimeCell::SyncTag::SyncTag (StVoxProcessor& p, const juce::String& id) : Paramet
 void TimeCell::SyncTag::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    g.setFont (st::fonts::make (8.6f, st::fonts::Weight::bold, 0.07f));
-    g.setColour (on() ? t.text : isMouseOver() ? t.textDim : t.textFaint.withAlpha (0.7f));
-    g.drawText ("SYNC", getLocalBounds(), juce::Justification::centredRight, false);
+    g.setFont (st::fonts::semibold (10.8f));
+    g.setColour (on() ? t.text : isMouseOver() ? t.textDim : t.textFaint);
+    g.drawText ("Sync", getLocalBounds(), juce::Justification::centredRight, false);
 }
 
 void TimeCell::SyncTag::mouseUp (const juce::MouseEvent& e)
@@ -54,7 +63,10 @@ void TimeCell::resized()
 EffectPanel::EffectPanel (StVoxProcessor& p, const juce::String& name, const juce::String& switchId, juce::Colour c)
     : proc (p), colour (c), title (name), onId (switchId), power (p, switchId, {}, "Switches the " + name + " on or off")
 {
+    addAndMakeVisible (frame);
+    addAndMakeVisible (picture);
     addAndMakeVisible (power);
+    picture.setAlpha (dimmed());
 }
 
 void EffectPanel::setTypes (const juce::String& id, juce::StringArray names, IconTabs::Painter painter, const juce::String& tooltip)
@@ -96,6 +108,7 @@ TimeCell* EffectPanel::timeCell (const juce::String& s, const juce::String& n, c
 
 void EffectPanel::resized()
 {
+    frame.setBounds (getLocalBounds());
     auto r = getLocalBounds().reduced (pad).reduced (12, 10);
     power.setBounds (r.removeFromTop (22).removeFromRight (30));
     r.removeFromTop (8);
@@ -128,154 +141,193 @@ void EffectPanel::resized()
     lay (r.removeFromBottom (2 * slide + 10), rows(), slide, 10);
     r.removeFromBottom (12);
     if (type != nullptr) { type->setBounds (r.removeFromTop (28)); r.removeFromTop (9); }
-    picture = r.toFloat();
+    picture.setBounds (r);
+}
+
+void EffectPanel::changed (std::initializer_list<float> numbers)
+{
+    if (std::equal (numbers.begin(), numbers.end(), drawn.begin(), drawn.end(), [] (float a, float b) { return std::abs (a - b) < 1.0e-4f; })) return;
+    drawn.assign (numbers);
+    picture.repaint();
 }
 
 void EffectPanel::tick (double dt)
 {
-    refresh (dt);
-    for (auto* t : timeCells) t->refresh();
-    if (const int s = signature(); s != lastSignature) { lastSignature = s; resized(); repaint(); }
     const float want = isOn (proc, onId) && isOn (proc, ids::effectsOn) ? 1.0f : 0.0f;
-    if (std::abs (want - on) > 0.001f)
+    const bool easing = placed && ! juce::exactlyEqual (want, on), fresh = ! placed;
+    if (fresh) { on = want; placed = true; }
+    if (easing)
     {
         on += (want - on) * (1.0f - std::exp (-14.0f * (float) dt));
         if (std::abs (want - on) < 0.01f) on = want;
-        for (auto& c : owned) c->setAlpha (0.45f + 0.55f * on);
-        if (type != nullptr) type->setAlpha (0.5f + 0.5f * on);
-        repaint();
     }
-    repaint (picture.expanded (2.0f).toNearestInt());
+    refresh (dt);
+    for (auto* t : timeCells) t->refresh();
+    if (const int s = signature(); s != lastSignature) { lastSignature = s; resized(); frame.repaint(); picture.repaint(); }
+    if (! easing && ! fresh) return;
+    for (auto& c : owned) c->setAlpha (dimmed());
+    if (type != nullptr) type->setAlpha (dimmed());
+    picture.setAlpha (dimmed());
+    frame.repaint();
 }
 
-void EffectPanel::paint (juce::Graphics& g)
+void EffectPanel::paintFrame (juce::Graphics& g) const
 {
     const auto& t = st::Theme::get();
     const auto box = getLocalBounds().toFloat().reduced ((float) pad);
-    style::paintCard (g, box, 10.0f, colour, 0.0f);
-    // "Delay · Analog"
-    const auto font = st::fonts::semibold (13.0f);
-    auto head = juce::Rectangle<float> (box.getX() + 13.0f, box.getY() + 10.0f, box.getWidth() - 60.0f, 22.0f);
+    style::paintCard (g, box, 13.75f, colour, 0.0f);
+    // "Delay  Analog"
+    const auto font = st::fonts::semibold (13.7f);
+    const auto head = juce::Rectangle<float> (box.getX() + 12.5f, box.getY() + 9.7f, box.getWidth() - 60.0f, 22.0f);
     g.setFont (font);
-    g.setColour (t.textFaint.interpolatedWith (t.text, on));
+    g.setColour (t.text.withAlpha (dimmed()));
     g.drawText (title, head, juce::Justification::centredLeft, false);
     if (const auto name = typeName(); name.isNotEmpty())
     {
-        g.setFont (st::fonts::medium (12.5f));
-        g.setColour (t.textFaint.interpolatedWith (t.textDim, 0.75f * on));
-        g.drawText (name, head.withTrimmedLeft (st::fonts::stringWidth (font, title) + 8.0f), juce::Justification::centredLeft, false);
+        g.setFont (st::fonts::medium (13.7f));
+        g.setColour (t.textDim.withAlpha (dimmed()));
+        g.drawText (name, head.withTrimmedLeft (st::fonts::stringWidth (font, title) + 7.4f), juce::Justification::centredLeft, false);
     }
-
-    style::paintWell (g, picture, 6.0f);
-    g.saveState();
-    juce::Path clip;
-    clip.addRoundedRectangle (picture, 6.0f);
-    g.reduceClipRegion (clip);
-    paintPicture (g, picture.reduced (11.0f, 10.0f));
-    g.restoreState();
-
-    const auto send = mix.toFloat();
-    st::paint::fadedLine (g, { box.getX() + 8.0f, send.getY() - 0.5f }, { box.getRight() - 8.0f, send.getY() - 0.5f }, juce::Colours::white.withAlpha (0.10f), 1.0f, 0.2f);
+    const float y = (float) mix.getY() - 0.5f;
+    st::paint::fadedLine (g, { box.getX() + 12.0f, y }, { box.getRight() - 12.0f, y }, juce::Colours::white.withAlpha (0.08f * dimmed()), 0.8f, 0.06f);
 }
 
-void EffectPanel::paintDuck (juce::Graphics& g, juce::Rectangle<float> r, float gain) const
+void EffectPanel::Picture::paint (juce::Graphics& g)
 {
-    const auto bar = juce::Rectangle<float> (3.0f, r.getHeight() - 22.0f).withPosition (r.getRight() - 3.0f, r.getY() + 20.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.07f));
-    g.fillRoundedRectangle (bar, 1.5f);
-    g.setColour (style::reductionColour().withAlpha (0.9f * on));
-    g.fillRoundedRectangle (bar.withHeight (bar.getHeight() * juce::jlimit (0.0f, 1.0f, 1.0f - gain)), 1.5f);
+    const auto r = getLocalBounds().toFloat();
+    style::paintWell (g, r, 11.0f);
+    panel.paintPicture (g, r);
+}
+
+void EffectPanel::paintLength (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& value, const juce::String& unit)
+{
+    const auto& t = st::Theme::get();
+    const auto number = st::fonts::semibold (12.1f), small = st::fonts::medium (12.1f);
+    auto line = r.withTrimmedRight (11.0f).withTrimmedTop (9.8f).withHeight (16.0f);
+    g.setFont (small);
+    g.setColour (t.textFaint);
+    g.drawText (unit, line, juce::Justification::centredRight, false);
+    g.setFont (number);
+    g.setColour (t.text);
+    g.drawText (value, line.withTrimmedRight (st::fonts::stringWidth (small, unit) + 2.8f), juce::Justification::centredRight, false);
+}
+
+void EffectPanel::refreshDuck (const juce::String& id, float gain, double dt)
+{
+    duckShown.setTarget (raw (proc, id) > 0.05f ? 1.0f : 0.0f);
+    duckShown.tick (dt, 14.0f);
+    ducked = juce::jlimit (0.0f, 1.0f, 1.0f - gain);
+}
+
+void EffectPanel::paintDuck (juce::Graphics& g, juce::Rectangle<float> r) const
+{
+    if (duckShown.current <= 0.004f) return;
+    const auto slot = juce::Rectangle<float>::leftTopRightBottom (r.getRight() - 14.1f, r.getY() + 30.0f, r.getRight() - 10.7f, r.getBottom() - 10.7f);
+    g.setColour (st::Theme::get().silkWell.withMultipliedBrightness (0.3f).withAlpha (0.7f * duckShown.current));
+    g.fillRoundedRectangle (slot, 1.7f);
+    const auto bar = slot.reduced (0.35f, 0.3f);
+    if (ducked < 0.004f) return;
+    g.setColour (style::controlColour().withAlpha (0.85f * duckShown.current));
+    g.fillRoundedRectangle (bar.withTop (bar.getBottom() - juce::jmax (2.7f, bar.getHeight() * ducked)), 1.35f);
 }
 
 //==============================================================================
 namespace
 {
-    const juce::PathStrokeType kLine (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    /** The icons are drawn on a grid 1.4545 times as fine as the design size, around the middle of their cell. */
+    struct Pen
+    {
+        Pen (juce::Graphics& gr, juce::Rectangle<float> cell, juce::Colour c)
+            : g (gr), to (juce::AffineTransform::scale (unit).translated (cell.getCentre())) { g.setColour (c); }
+        void line (const juce::Path& p, float width = 2.0f) { g.strokePath (p, juce::PathStrokeType (width * unit, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), to); }
+        void line (float x0, float y0, float x1, float y1, float width) { juce::Path p; p.startNewSubPath (x0, y0); p.lineTo (x1, y1); line (p, width); }
+        void box (float x, float y, float w, float h, float round) { juce::Path p; p.addRoundedRectangle (x, y, w, h, round); line (p); }
+        void dot (float x, float y, float radius) { g.fillEllipse (juce::Rectangle<float> (2.0f * radius * unit, 2.0f * radius * unit).withCentre (juce::Point<float> (x, y).transformedBy (to))); }
+        static constexpr float unit = 0.6875f;
+        juce::Graphics& g;
+        juce::AffineTransform to;
+    };
 
     /** Analog: repeats that fade. Multitap: a pattern. Tape: a loop round two posts. Dual: two rows at their own pace. */
     void drawDelayType (juce::Graphics& g, int which, juce::Rectangle<float> r, juce::Colour c)
     {
-        g.setColour (c);
-        auto bar = [&] (float x, float y0, float y1, float alpha) { g.setColour (c.withMultipliedAlpha (alpha)); g.drawLine ({ r.getX() + x, r.getY() + y0, r.getX() + x, r.getY() + y1 }, 2.4f); };
-        if (which == 0) for (int i = 0; i < 4; ++i) bar (3.0f + 6.5f * (float) i, 2.0f + 2.6f * (float) i, 18.0f - 2.6f * (float) i, 1.0f - 0.2f * (float) i);
+        Pen pen (g, r, c);
+        if (which == 0)
+        {
+            static constexpr float x[] = { -14.0f, -6.0f, 3.0f, 11.0f }, h[] = { 11.0f, 11.0f, 6.0f, 3.0f };
+            for (int i = 0; i < 4; ++i) pen.line (x[i], -h[i], x[i], h[i], 3.0f);
+        }
         else if (which == 1)
         {
-            static constexpr float h[] = { 15.0f, 7.0f, 11.0f, 5.0f, 9.0f };
-            for (int i = 0; i < 5; ++i) { bar (2.5f + 5.2f * (float) i, 18.0f - h[i], 18.0f, 0.55f + 0.09f * (float) (4 - i)); g.fillEllipse (juce::Rectangle<float> (4.6f, 4.6f).withCentre ({ r.getX() + 2.5f + 5.2f * (float) i, r.getY() + 17.0f - h[i] })); }
+            static constexpr float top[] = { -9.0f, 2.0f, -5.0f, 0.0f, -7.0f };
+            for (int i = 0; i < 5; ++i) { const float x = -15.0f + 7.0f * (float) i; pen.line (x, 12.0f, x, top[i], 1.8f); pen.dot (x, top[i], 2.6f); }
         }
-        else if (which == 2)
-        {
-            juce::Path loop;
-            loop.addRoundedRectangle (r.reduced (0.5f, 4.0f), 6.0f);
-            g.strokePath (loop, kLine);
-            for (float x : { 7.0f, 19.0f }) g.fillEllipse (juce::Rectangle<float> (4.6f, 4.6f).withCentre ({ r.getX() + x, r.getCentreY() }));
-        }
-        else
-        {
-            for (int i = 0; i < 4; ++i) bar (3.0f + 6.6f * (float) i, 1.5f, 8.0f, 1.0f - 0.2f * (float) i);
-            for (int i = 0; i < 3; ++i) bar (3.0f + 9.4f * (float) i, 12.0f, 18.5f, 1.0f - 0.26f * (float) i);
-        }
+        else if (which == 2) { pen.box (-18.0f, -10.0f, 36.0f, 20.0f, 10.0f); pen.dot (-8.0f, 0.0f, 3.0f); pen.dot (8.0f, 0.0f, 3.0f); }
+        else for (int i = 0; i < 4; ++i) { const float x = -14.0f + 9.0f * (float) i; pen.line (x, -11.0f, x, -6.0f, 3.0f); pen.line (x, 1.0f, x, (i & 1) != 0 ? 10.0f : 6.0f, 3.0f); }
     }
 
     /** Hall: arches behind each other. Plate: a sheet with a wave in it. Ambience: the corner of a room. */
     void drawReverbType (juce::Graphics& g, int which, juce::Rectangle<float> r, juce::Colour c)
     {
-        if (which == 0)
-        {
-            for (int i = 0; i < 3; ++i)
-            {
-                const float w = 24.0f - 7.5f * (float) i, h = 17.0f - 4.0f * (float) i;
-                juce::Path arch;
-                arch.startNewSubPath (r.getCentreX() - w * 0.5f, r.getBottom() - 1.5f);
-                arch.lineTo (r.getCentreX() - w * 0.5f, r.getBottom() - 1.5f - h * 0.45f);
-                arch.quadraticTo (r.getCentreX() - w * 0.5f, r.getBottom() - 1.5f - h, r.getCentreX(), r.getBottom() - 1.5f - h);
-                arch.quadraticTo (r.getCentreX() + w * 0.5f, r.getBottom() - 1.5f - h, r.getCentreX() + w * 0.5f, r.getBottom() - 1.5f - h * 0.45f);
-                arch.lineTo (r.getCentreX() + w * 0.5f, r.getBottom() - 1.5f);
-                g.setColour (c.withMultipliedAlpha (1.0f - 0.25f * (float) i));
-                g.strokePath (arch, kLine);
-            }
-            return;
-        }
+        Pen pen (g, r, c);
         juce::Path p;
-        if (which == 1)
+        if (which == 0)
+            for (float w : { 17.0f, 11.0f, 5.0f })
+            {
+                p.startNewSubPath (-w, 12.0f);
+                p.lineTo (-w, 4.0f);
+                p.addCentredArc (0.0f, 4.0f, w, w, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi);
+                p.lineTo (w, 12.0f);
+            }
+        else if (which == 1)
         {
-            g.setColour (c);
-            g.drawRoundedRectangle (r.reduced (1.5f, 2.0f), 2.5f, 1.6f);
-            p.startNewSubPath (r.getX() + 5.0f, r.getCentreY());
-            for (int i = 1; i <= 16; ++i) p.lineTo (r.getX() + 5.0f + (float) i, r.getCentreY() - 3.6f * std::sin ((float) i * 0.785f));
-            g.setColour (c.withMultipliedAlpha (0.7f));
-            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
-            return;
+            pen.box (-17.0f, -12.0f, 34.0f, 24.0f, 6.0f);
+            p.startNewSubPath (-10.0f, 2.0f);
+            p.cubicTo (-7.0f, -9.0f, -4.0f, -9.0f, -1.0f, 2.0f);
+            p.cubicTo (2.0f, 10.5f, 5.5f, 10.0f, 9.0f, -1.0f);
         }
-        const juce::Point<float> corner (r.getCentreX(), r.getCentreY() + 1.5f);
-        p.startNewSubPath (corner); p.lineTo (corner.x, r.getY() + 1.0f);
-        p.startNewSubPath (corner); p.lineTo (r.getX() + 2.0f, r.getBottom() - 2.0f);
-        p.startNewSubPath (corner); p.lineTo (r.getRight() - 2.0f, r.getBottom() - 2.0f);
-        g.setColour (c);
-        g.strokePath (p, kLine);
-        for (float s : { -1.0f, 1.0f }) g.fillEllipse (juce::Rectangle<float> (3.4f, 3.4f).withCentre ({ corner.x + s * 7.0f, corner.y - 4.0f }));
+        else
+        {
+            for (auto end : { juce::Point<float> (0.0f, -12.0f), { -14.0f, 10.0f }, { 14.0f, 10.0f } }) { p.startNewSubPath (0.0f, 0.0f); p.lineTo (end); }
+            pen.dot (-9.0f, -5.0f, 2.0f);
+            pen.dot (9.0f, -5.0f, 2.0f);
+        }
+        pen.line (p);
     }
 
     /** Chorus: two voices drifting. Flanger: a comb. Phaser: notches in a line. */
     void drawModType (juce::Graphics& g, int which, juce::Rectangle<float> r, juce::Colour c)
     {
-        for (int k = which == 0 ? 0 : 1; k < 2; ++k)
+        Pen pen (g, r, c);
+        juce::Path p;
+        if (which == 0)
         {
-            juce::Path p;
-            for (int i = 0; i <= 26; ++i)
-            {
-                const float f = (float) i / 26.0f;
-                float y = 0.0f;
-                if (which == 0) y = 6.0f * std::sin (f * 9.4f + 1.5f * (float) k);
-                else if (which == 1) y = 7.0f - 15.0f * std::pow (std::abs (std::cos (f * 12.6f)), 0.5f);
-                else { const float d = std::abs (std::cos (f * 6.3f + 0.6f)); y = 7.0f - 13.0f * std::pow (d, 0.28f); }
-                const juce::Point<float> at (r.getX() + r.getWidth() * f, r.getCentreY() + y);
-                if (i == 0) p.startNewSubPath (at); else p.lineTo (at);
-            }
-            g.setColour (c.withMultipliedAlpha (which == 0 && k == 1 ? 0.5f : 1.0f));
-            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved));
+            p.startNewSubPath (-18.0f, 9.0f);
+            p.cubicTo (-8.0f, 9.0f, -8.0f, -10.0f, 1.0f, -10.0f);
+            p.cubicTo (10.0f, -10.0f, 9.0f, 9.0f, 18.0f, 9.0f);
+            p.startNewSubPath (-18.0f, -2.0f);
+            p.cubicTo (-12.0f, -12.0f, -6.0f, -10.0f, 0.0f, 0.0f);
+            p.cubicTo (6.0f, 10.0f, 12.0f, 12.0f, 18.0f, 0.0f);
         }
+        else if (which == 1)
+        {
+            p.startNewSubPath (-18.0f, -8.0f);
+            for (int i = 0; i < 4; ++i) { const float x = -18.0f + 9.0f * (float) i; p.quadraticTo (x + 4.5f, 16.0f, x + 9.0f, -8.0f); }
+        }
+        else
+        {
+            p.startNewSubPath (-18.0f, 9.0f);
+            p.quadraticTo (-16.0f, -9.0f, -8.0f, -9.0f);
+            p.quadraticTo (-1.0f, -9.0f, 0.0f, 9.0f);
+            p.quadraticTo (1.0f, -9.0f, 8.0f, -9.0f);
+            p.quadraticTo (16.0f, -9.0f, 18.0f, 9.0f);
+        }
+        pen.line (p);
     }
+
+    juce::Colour lit (juce::Colour c, float k) { return c.interpolatedWith (juce::Colours::white, k); }
+    /** The dry voice in a picture. */
+    juce::Colour voiceColour() { return st::Theme::get().text.interpolatedWith (st::Theme::get().textDim, 0.55f); }
 
     //==============================================================================
     struct DelayPanel : EffectPanel
@@ -321,36 +373,50 @@ namespace
             const float longest = d.type == DelayType::dual ? juce::jmax (d.secondsL, d.secondsR) : d.secondsL;
             const float want = juce::jlimit (0.8f, 9.0f, longest * (d.type == DelayType::multitap ? 2.6f : 5.6f));
             window = window <= 0.0f ? want : window + (want - window) * (1.0f - std::exp (-9.0f * (float) dt));
+            if (std::abs (window - want) < 0.001f) window = want;
+            refreshDuck (ids::delayDuck, proc.getEngine().delayDuck.meterGain.load(), dt);
+            changed ({ (float) (int) d.type, d.secondsL, d.secondsR, d.feedback, d.width, d.pingPong ? 1.0f : 0.0f, (float) d.taps, window, glowing (-6.0f), duckShown.current, duckShown.current > 0.0f ? ducked : 0.0f });
         }
-        void paintPicture (juce::Graphics& g, juce::Rectangle<float> r) override
+        void paintPicture (juce::Graphics& g, juce::Rectangle<float> well) override
         {
             const auto& t = st::Theme::get();
             const auto d = proc.readSettings().delay;
-            const float mid = r.getCentreY(), half = r.getHeight() * 0.5f - 4.0f, life = 0.35f + 0.65f * on, glow = level.norm (-50.0f, -6.0f) * on;
-            auto xOf = [&] (float seconds) { return r.getX() + 18.0f + (r.getWidth() - 22.0f) * seconds / juce::jmax (0.1f, window); };
-            st::paint::fadedLine (g, { r.getX(), mid }, { r.getRight(), mid }, juce::Colours::white.withAlpha (0.14f), 1.0f, 0.15f);
-            g.setFont (st::fonts::semibold (10.0f));
+            const auto r = well.reduced (11.0f, 10.0f);
+            const float mid = r.getCentreY(), half = well.getHeight() * 0.5f - 12.5f, live = glowing (-6.0f), perSecond = (r.getWidth() - 22.0f) / juce::jmax (0.1f, window);
+            st::paint::fadedLine (g, { r.getX() + 5.0f, mid }, { r.getRight() - 16.0f, mid }, juce::Colours::white.withAlpha (0.08f), 0.8f, 0.06f);
+            g.setFont (st::fonts::medium (11.2f));
             g.setColour (t.textFaint);
-            g.drawText ("L", r.withWidth (10.0f).withHeight (12.0f), juce::Justification::centredLeft, false);
-            g.drawText ("R", r.withWidth (10.0f).withTop (r.getBottom() - 12.0f), juce::Justification::centredLeft, false);
+            g.drawText ("L", juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ well.getX() + 13.8f, well.getY() + 17.6f }), juce::Justification::centred, false);
+            g.drawText ("R", juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ well.getX() + 13.8f, well.getBottom() - 15.8f }), juce::Justification::centred, false);
 
-            auto echo = [&] (float seconds, float left, float right, juce::Colour c)
+            // an echo: a bar up for the left side and down for the right one, with two threads trailing off behind it
+            const float apart = perSecond * (d.type == DelayType::multitap ? d.secondsL / (float) juce::jmax (1, d.taps) : d.type == DelayType::dual ? juce::jmin (d.secondsL, d.secondsR) : d.secondsL);
+            const float wide = juce::jlimit (1.6f, 5.5f, apart * 0.5f);
+            auto echo = [&] (float seconds, float left, float right, bool dry = false)
             {
-                const float x = xOf (seconds);
-                if (x > r.getRight() - 2.0f) return;
-                const float fade = juce::jlimit (0.0f, 1.0f, (r.getRight() - x) / 40.0f);
+                const float x = r.getX() + 18.0f + perSecond * seconds;
+                const float fade = juce::jlimit (0.0f, 1.0f, (r.getRight() - 9.0f - x) / 30.0f);
+                if (fade <= 0.0f) return;
                 for (int side = 0; side < 2; ++side)
                 {
-                    const float v = side == 0 ? left : right;
-                    const float h = half * std::pow (juce::jlimit (0.0f, 1.0f, v), 0.65f);
-                    if (h < 1.5f) continue;
-                    const auto bar = juce::Rectangle<float> (6.0f, h).withPosition (x - 3.0f, side == 0 ? mid - h - 1.0f : mid + 1.0f);
-                    g.setGradientFill (juce::ColourGradient (c.withAlpha ((0.75f + 0.25f * glow) * life * fade), 0.0f, side == 0 ? bar.getY() : bar.getBottom(),
-                                                             c.withAlpha (0.16f * life * fade), 0.0f, mid, false));
-                    g.fillRoundedRectangle (bar, 3.0f);
+                    const float v = juce::jlimit (0.0f, 1.0f, side == 0 ? left : right);
+                    if (v < 0.012f) continue;
+                    const float h = half * std::pow (v, 0.65f), up = side == 0 ? -1.0f : 1.0f;
+                    auto bar = [&] (float dx, float w, float from, float to) { g.fillRoundedRectangle (juce::Rectangle<float> ({ x + dx - w * 0.5f, mid + up * from }, { x + dx + w * 0.5f, mid + up * to }), w * 0.5f); };
+                    if (dry) { g.setColour (voiceColour().withAlpha (0.85f)); bar (0.0f, 5.5f, 1.4f, h + 2.75f); continue; }
+                    // fainter with every repeat
+                    g.setColour (lit (colour, 0.08f).withAlpha (juce::jlimit (0.28f, 0.83f, 0.83f + 0.119f * std::log (v / 0.9f)) * live * fade));
+                    bar (0.0f, wide, 1.4f, h + 2.75f);
+                    for (int i = 0; i < 2 && wide > 2.2f; ++i)
+                    {
+                        const float end = h * (0.9f - 0.2f * (float) i);
+                        if (end < 5.5f) continue;
+                        g.setColour (colour.withAlpha ((0.4f - 0.15f * (float) i) * live * fade));
+                        bar ((4.8f + 2.8f * (float) i) * wide / 5.5f, 0.83f, 4.1f, end);
+                    }
                 }
             };
-            echo (0.0f, 1.0f, 1.0f, t.text.withMultipliedAlpha (0.5f));                // the voice itself
+            echo (0.0f, 1.0f, 1.0f, true);                // the voice itself
             const float fb = juce::jlimit (0.0f, 1.0f, d.feedback);
             if (d.type == DelayType::multitap)
             {
@@ -360,7 +426,7 @@ namespace
                     {
                         const float side = (i & 1 ? -1.0f : 1.0f) * (d.taps == 1 ? 0.0f : 0.35f + 0.6f * (float) (i - 1) / (float) (d.taps - 1));
                         const float v = pass * std::exp2 (-0.32f * (float) (i - 1)) * 0.9f, a = 0.25f * juce::MathConstants<float>::pi * (1.0f + side);
-                        echo (d.secondsL * ((float) k + (float) i / (float) d.taps), v * std::cos (a), v * std::sin (a), colour);
+                        echo (d.secondsL * ((float) k + (float) i / (float) d.taps), v * std::cos (a), v * std::sin (a));
                     }
             }
             else
@@ -372,15 +438,15 @@ namespace
                     float v = 0.9f;
                     for (int k = 1; k < 64 && v > 0.02f; ++k, v *= fb)
                     {
-                        if (d.type == DelayType::dual) { echo (seconds * (float) k, side == 0 ? v : 0.0f, side == 1 ? v : 0.0f, colour); continue; }
+                        if (d.type == DelayType::dual) { echo (seconds * (float) k, side == 0 ? v : 0.0f, side == 1 ? v : 0.0f); continue; }
                         const float other = d.pingPong ? v * (1.0f - d.width) : v;
-                        echo (seconds * (float) k, (k & 1) ? v : other, (k & 1) ? other : v, colour);
+                        echo (seconds * (float) k, (k & 1) ? v : other, (k & 1) ? other : v);
                     }
                 }
             }
             const auto text = juce::String (juce::roundToInt (d.secondsL * 1000.0f)) + (d.type == DelayType::dual ? " / " + juce::String (juce::roundToInt (d.secondsR * 1000.0f)) : juce::String());
-            drawValue (g, text, "ms", r.withHeight (14.0f), 11.5f, juce::Justification::right, t.textDim);
-            if (raw (proc, ids::delayDuck) > 0.05f) paintDuck (g, r, proc.getEngine().delayDuck.meterGain.load());
+            paintLength (g, well, text, "ms");
+            paintDuck (g, well);
         }
         const juce::StringArray names { "Analog", "Multitap", "Tape", "Dual" };
         TimeCell *time, *timeR;
@@ -418,40 +484,39 @@ namespace
             const auto r = proc.readSettings().reverb;
             const float want = juce::jlimit (0.6f, 12.0f, r.preDelayMs * 0.001f + 0.75f * r.decay);
             window = window <= 0.0f ? want : window + (want - window) * (1.0f - std::exp (-9.0f * (float) dt));
+            if (std::abs (window - want) < 0.001f) window = want;
+            refreshDuck (ids::reverbDuck, proc.getEngine().reverbDuck.meterGain.load(), dt);
+            glow = level.norm (-50.0f, -8.0f) * on;
+            changed ({ (float) (int) r.type, r.preDelayMs, r.decay, window, glowing (-8.0f), duckShown.current, duckShown.current > 0.0f ? ducked : 0.0f, glow > 0.0f ? clock : 0.0f });
         }
         void paintPicture (juce::Graphics& g, juce::Rectangle<float> r) override
         {
-            const auto& t = st::Theme::get();
             const auto d = proc.readSettings().reverb;
-            const float mid = r.getCentreY(), half = r.getHeight() * 0.5f - 2.0f, life = 0.35f + 0.65f * on, glow = level.norm (-50.0f, -8.0f) * on;
-            st::paint::fadedLine (g, { r.getX(), mid }, { r.getRight(), mid }, juce::Colours::white.withAlpha (0.10f), 1.0f, 0.2f);
-            g.setColour (t.text.withAlpha (0.45f));
-            g.fillRoundedRectangle (juce::Rectangle<float> (4.0f, half * 1.8f).withCentre ({ r.getX() + 4.0f, mid }), 2.0f);
-            const float start = d.preDelayMs * 0.001f;
-            int i = 0;
-            for (float x = r.getX() + 12.0f; x < r.getRight() - 1.0f; x += 4.0f, ++i)
+            const float mid = r.getCentreY(), live = glowing (-8.0f);
+            g.setColour (voiceColour().withAlpha (0.8f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (4.12f, r.getHeight() * 0.76f + 4.12f).withCentre ({ r.getX() + 14.4f, mid }), 2.06f);
+            constexpr int bars = 48;
+            const float start = d.preDelayMs * 0.001f, pitch = (r.getWidth() - 45.0f) / (float) (bars - 1), tall = r.getHeight() * 0.25f;
+            for (int i = 0; i < bars; ++i)
             {
-                const float s = (x - r.getX() - 8.0f) / (r.getWidth() - 10.0f) * window - start;
+                const float x = r.getX() + 27.5f + pitch * (float) i, f = ((float) i + 1.0f) / (float) bars, s = f * window - start;
                 if (s < 0.0f) continue;
-                const float build = juce::jmin (1.0f, 0.35f + s / (d.type == ReverbType::plate ? 0.03f : d.type == ReverbType::hall ? 0.16f : 0.01f));
-                const float n = grain[(size_t) (i % (int) grain.size())];
+                const float build = d.type == ReverbType::plate ? 1.0f + 0.3f * std::exp (-s / 0.02f) : juce::jmin (1.0f, 0.35f + s / (d.type == ReverbType::hall ? 0.16f : 0.01f));
+                const float n = grain[(size_t) i % grain.size()];
                 const float shimmer = 1.0f + 0.22f * glow * std::sin (clock * (5.0f + 9.0f * n) + 6.3f * n);
-                const float h = half * build * std::exp (-3.4f * s / juce::jmax (0.05f, d.decay)) * (0.45f + 0.55f * n) * shimmer;
-                if (h < 0.8f) continue;
-                const float fade = juce::jlimit (0.0f, 1.0f, (r.getRight() - x) / 36.0f);
-                const auto bar = juce::Rectangle<float> (2.4f, 2.0f * h).withCentre ({ x, mid });
-                juce::ColourGradient body (colour.withAlpha (0.10f * life * fade), 0.0f, bar.getY(), colour.withAlpha (0.10f * life * fade), 0.0f, bar.getBottom(), false);
-                body.addColour (0.5, colour.brighter (0.25f * glow).withAlpha ((0.62f + 0.38f * glow) * life * fade));
-                g.setGradientFill (body);
-                g.fillRoundedRectangle (bar, 1.2f);
+                const float h = tall * build * std::exp (-3.4f * s / juce::jmax (0.05f, d.decay)) * (0.75f + 0.5f * n) * shimmer;
+                const float seen = juce::jmin (1.0f, h / 0.8f);
+                if (seen < 0.05f) continue;
+                g.setColour (lit (colour, 0.1f).withAlpha ((1.0f - 0.77f * f) * juce::jmin (1.0f, 1.06f * live) * seen));
+                g.fillRoundedRectangle (juce::Rectangle<float> (2.06f, 2.0f * h + 2.06f).withCentre ({ x, mid }), 1.03f);
             }
-            drawValue (g, juce::String (d.decay, d.decay < 10.0f ? 2 : 1), "s", r.withHeight (14.0f), 11.5f, juce::Justification::right, t.textDim);
-            if (raw (proc, ids::reverbDuck) > 0.05f) paintDuck (g, r, proc.getEngine().reverbDuck.meterGain.load());
+            paintLength (g, r, juce::String (d.decay, d.decay < 10.0f ? 2 : 1), "s");
+            paintDuck (g, r);
         }
         const juce::StringArray names { "Hall", "Plate", "Ambience" };
         juce::Component *pre, *decay, *size, *width, *low, *high, *main, *harm, *duck;
         std::array<float, 97> grain {};
-        float window = 0.0f, clock = 0.0f;
+        float window = 0.0f, clock = 0.0f, glow = 0.0f;
     };
 
     //==============================================================================
@@ -475,42 +540,49 @@ namespace
         Rows rows() override { return { { rate, depth }, { width, manual } }; }
         Rows values() override { return { { low, high } }; }
         Rows sends() override { return { { main, harm }, { room } }; }
-        void refresh (double dt) override { level.update (juce::Decibels::gainToDecibels (proc.getEngine().modPeak.read(), -100.0f), dt); }
+        void refresh (double dt) override
+        {
+            level.update (juce::Decibels::gainToDecibels (proc.getEngine().modPeak.read(), -100.0f), dt);
+            const auto d = proc.readSettings().mod;
+            changed ({ (float) (int) d.type, d.depth, d.width, d.manual, proc.getEngine().modulation.meterPhase.load(), glowing (-8.0f) });
+        }
         void paintPicture (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             const auto d = proc.readSettings().mod;
-            const float phase = proc.getEngine().modulation.meterPhase.load(), life = 0.35f + 0.65f * on, glow = level.norm (-50.0f, -8.0f) * on;
-            const float two = juce::MathConstants<float>::twoPi;
+            const float phase = proc.getEngine().modulation.meterPhase.load(), live = glowing (-8.0f), two = juce::MathConstants<float>::twoPi;
+            const float left = r.getX() + 13.8f, span = r.getWidth() - 27.5f, tall = (r.getHeight() - 20.0f) * 0.42f;
+            constexpr int points = 100;
+            std::array<float, points + 1> y {};
+            // the two sides: each a line with two threads nested inside it
             for (int side = 1; side >= 0; --side)
             {
-                juce::Path p;
-                bool first = true;
-                const float offset = (float) side * 0.25f * d.width;
-                const float lfo = 0.5f + 0.5f * std::sin (two * (phase + offset));
-                for (float x = r.getX(); x <= r.getRight() + 0.5f; x += 2.0f)
+                const float offset = (float) side * 0.25f * d.width, lfo = 0.5f + 0.5f * std::sin (two * (phase + offset));
+                for (int i = 0; i <= points; ++i)
                 {
-                    const float f = (x - r.getX()) / r.getWidth();
-                    float y = 0.0f;
-                    if (d.type == ModType::chorus) y = 0.85f * d.depth * std::sin (two * (f * 1.5f + phase + offset));
-                    else
-                    {
-                        // the comb (flanger) or the notches (phaser) as they move
-                        const float where = juce::jlimit (0.05f, 1.0f, d.manual + 0.45f * d.depth * (lfo - 0.5f) * 2.0f);
-                        const float teeth = d.type == ModType::flanger ? 3.0f + 7.0f * (1.0f - where) : 3.0f;
-                        const float shift = d.type == ModType::flanger ? 0.0f : where * 0.9f;
-                        const float c = std::abs (std::cos (juce::MathConstants<float>::pi * teeth * (f - shift)));
-                        y = 2.0f * std::pow (c, 0.55f) - 1.0f;
-                    }
-                    const float py = r.getCentreY() - y * r.getHeight() * 0.42f;
-                    if (first) p.startNewSubPath (x, py); else p.lineTo (x, py);
-                    first = false;
+                    const float f = (float) i / (float) points;
+                    if (d.type == ModType::chorus) { y[(size_t) i] = 0.85f * d.depth * std::sin (two * (f * 1.5f + phase + offset)); continue; }
+                    // the comb (flanger) or the notches (phaser) as they move
+                    const float where = juce::jlimit (0.05f, 1.0f, d.manual + 0.45f * d.depth * (lfo - 0.5f) * 2.0f);
+                    const float teeth = d.type == ModType::flanger ? 3.0f + 7.0f * (1.0f - where) : 3.0f;
+                    const float shift = d.type == ModType::flanger ? 0.0f : where * 0.9f;
+                    y[(size_t) i] = 2.0f * std::pow (std::abs (std::cos (juce::MathConstants<float>::pi * teeth * (f - shift))), 0.55f) - 1.0f;
                 }
-                const auto c = side == 0 ? colour.brighter (0.15f) : colour.darker (0.25f);
-                juce::ColourGradient fade (c.withAlpha (0.0f), r.getX(), 0.0f, c.withAlpha (0.0f), r.getRight(), 0.0f, false);
-                fade.addColour (0.15, c.withAlpha ((0.55f + 0.45f * glow) * life * (side == 0 ? 1.0f : 0.6f)));
-                fade.addColour (0.85, c.withAlpha ((0.55f + 0.45f * glow) * life * (side == 0 ? 1.0f : 0.6f)));
-                g.setGradientFill (fade);
-                g.strokePath (p, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                const auto c = side == 0 ? colour : style::controlColour();
+                for (int k = 2; k >= 0; --k)
+                {
+                    juce::Path p;
+                    for (int i = 0; i <= points; ++i)
+                    {
+                        const juce::Point<float> at (left + span * (float) i / (float) points, r.getCentreY() - y[(size_t) i] * tall * (1.0f - 0.137f * (float) k));
+                        if (i == 0) p.startNewSubPath (at); else p.lineTo (at);
+                    }
+                    const float alpha = (k == 0 ? 0.9f : 0.3f / (float) k) * live;
+                    juce::ColourGradient fade (c.withAlpha (0.0f), left, 0.0f, c.withAlpha (0.0f), left + span, 0.0f, false);
+                    fade.addColour (0.05, c.withAlpha (alpha));
+                    fade.addColour (0.95, c.withAlpha (alpha));
+                    g.setGradientFill (fade);
+                    g.strokePath (p, juce::PathStrokeType (k == 0 ? 1.4f : 0.7f, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+                }
             }
         }
         const juce::StringArray names { "Chorus", "Flanger", "Phaser" };
@@ -539,39 +611,42 @@ namespace
         {
             level.update (juce::Decibels::gainToDecibels (proc.getEngine().doublerPeak.read(), -100.0f), dt);
             clock += (float) dt;
+            const float wander = raw (proc, ids::doublerDetune);
+            changed ({ raw (proc, ids::doublerSpread), proc.param (ids::doublerLevel).getValue(), wander, proc.param (ids::doublerTiming).getValue(), on, glowing (-8.0f), on > 0.0f && wander > 0.0f ? clock : 0.0f });
         }
         void paintPicture (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             // the lead in the middle, the takes beside it: as far apart, as late and as restless as they are
-            const auto& t = st::Theme::get();
-            const float wide = raw (proc, ids::doublerSpread) * 0.01f, gain = proc.param (ids::doublerLevel).getValue(), life = 0.35f + 0.65f * on;
-            const float glow = level.norm (-50.0f, -8.0f) * on, wander = raw (proc, ids::doublerDetune) / 50.0f, late = proc.param (ids::doublerTiming).getValue();
+            const float wide = raw (proc, ids::doublerSpread) * 0.01f, gain = proc.param (ids::doublerLevel).getValue(), live = glowing (-8.0f);
+            const float wander = raw (proc, ids::doublerDetune) / 50.0f, late = proc.param (ids::doublerTiming).getValue();
             const auto wave = [&] (juce::Point<float> c, float height, juce::Colour col, float phase, float thick)
             {
                 juce::Path p;
-                constexpr float half = 26.0f;
-                for (int i = 0; i <= 26; ++i)
+                constexpr float half = 41.0f;
+                constexpr int points = 60;
+                for (int i = 0; i <= points; ++i)
                 {
-                    const float f = (float) i / 26.0f, x = c.x - half + 2.0f * half * f;
-                    const float y = c.y - height * std::sin (juce::MathConstants<float>::pi * f) * std::sin (juce::MathConstants<float>::twoPi * 2.0f * f + phase);
-                    if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+                    const float u = (float) i / (float) points - 0.5f, bell = u / 0.26f;
+                    const juce::Point<float> at (c.x + 2.0f * half * u, c.y - height * std::cos (18.0f * u + phase) * std::exp (-bell * bell));
+                    if (i == 0) p.startNewSubPath (at); else p.lineTo (at);
                 }
                 juce::ColourGradient fade (col.withAlpha (0.0f), c.x - half, 0.0f, col.withAlpha (0.0f), c.x + half, 0.0f, false);
-                fade.addColour (0.3, col);
-                fade.addColour (0.7, col);
+                fade.addColour (0.1, col);
+                fade.addColour (0.9, col);
                 g.setGradientFill (fade);
-                g.strokePath (p, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.strokePath (p, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
             };
             const auto middle = r.getCentre();
-            const float tall = r.getHeight() * 0.28f;
-            st::paint::fadedLine (g, { r.getX(), middle.y }, { r.getRight(), middle.y }, juce::Colours::white.withAlpha (0.08f), 1.0f, 0.2f);
-            for (int side = -1; side <= 1; side += 2)
+            const float tall = r.getHeight() * 0.3f;
+            st::paint::fadedLine (g, { r.getX() + 27.5f, middle.y }, { r.getRight() - 27.5f, middle.y }, juce::Colours::white.withAlpha (0.1f), 0.8f, 0.12f);
+            for (float s : { -1.0f, 1.0f })
             {
-                const float s = (float) side;
-                const juce::Point<float> c (middle.x + s * wide * (r.getWidth() * 0.5f - 28.0f), middle.y + wander * 15.0f * std::sin (clock * 0.9f + 2.0f * s) * on + s * wander * 5.0f);
-                wave (c, tall * (0.35f + 0.65f * gain) * (0.8f + 0.2f * glow), colour.withAlpha ((0.65f + 0.35f * glow) * life), -(1.2f + 3.0f * late) * (side < 0 ? 0.82f : 1.18f), 1.8f);
+                const juce::Point<float> c (middle.x + s * wide * (r.getWidth() * 0.5f - 39.0f), middle.y + wander * 15.0f * std::sin (clock * 0.9f + 2.0f * s) * on + s * wander * 5.0f * on);
+                const float height = tall * (0.35f + 0.65f * gain) * (0.4f + 0.4f * live), phase = -1.8f * late * (s < 0.0f ? 0.82f : 1.18f) * on;
+                wave (c, height * 0.65f, colour.withAlpha (0.4f * live), phase, 0.7f);
+                wave (c, height, colour.withAlpha (0.9f * live), phase, 1.35f);
             }
-            wave (middle, tall, t.text.withAlpha (0.30f + 0.55f * on), 0.0f, 1.8f);
+            wave (middle, tall, lit (style::controlColour(), 0.2f), 0.0f, 1.5f);
         }
         juce::Component *spread, *detune, *timing, *timbre, *low, *high, *amount, *room;
         float clock = 0.0f;
@@ -581,6 +656,7 @@ namespace
 //==============================================================================
 EffectsView::EffectsView (StVoxProcessor& p)
 {
+    addAndMakeVisible (ground);
     panels.push_back (std::make_unique<DelayPanel> (p));
     panels.push_back (std::make_unique<ReverbPanel> (p));
     panels.push_back (std::make_unique<ModPanel> (p));
@@ -592,6 +668,7 @@ void EffectsView::tick (double dt) { for (auto& p : panels) p->tick (dt); }
 
 void EffectsView::resized()
 {
+    ground.setBounds (getLocalBounds());
     const auto r = getLocalBounds().reduced (14, 8);
     constexpr int gap = 10;
     const int n = (int) panels.size(), w = (r.getWidth() - gap * (n - 1)) / n;

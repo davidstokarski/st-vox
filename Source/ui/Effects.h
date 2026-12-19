@@ -4,7 +4,23 @@
 namespace stvox
 {
 
-/** A time that is either a note value or free: SYNC in the corner switches, the control below follows. */
+/** The graphite of a section: a touch lighter at the top than the backdrop around it. */
+void paintDisplay (juce::Graphics&, juce::Rectangle<float>);
+
+/** Something that stands still behind moving pictures: drawn once into an image. */
+struct StaticLayer : juce::Component
+{
+    explicit StaticLayer (std::function<void (juce::Graphics&, juce::Rectangle<float>)> f, bool opaque = false) : draw (std::move (f))
+    {
+        setInterceptsMouseClicks (false, false);
+        setOpaque (opaque);
+        setBufferedToImage (true);
+    }
+    void paint (juce::Graphics& g) override { draw (g, getLocalBounds().toFloat()); }
+    std::function<void (juce::Graphics&, juce::Rectangle<float>)> draw;
+};
+
+/** A time that is either a note value or free: Sync in the corner switches, the control below follows. */
 class TimeCell : public juce::Component
 {
 public:
@@ -37,14 +53,12 @@ public:
     static constexpr int pad = 8;
     EffectPanel (StVoxProcessor&, const juce::String& title, const juce::String& onId, juce::Colour);
     void tick (double dt);
-    void paint (juce::Graphics&) final;
     void resized() final;
 
 protected:
     using Rows = std::vector<std::vector<juce::Component*>>;
     StVoxProcessor& proc;
     const juce::Colour colour;
-    juce::Rectangle<float> picture;
     Ballistics level;
     float on = 0.0f;                 // 0..1, glides
 
@@ -55,20 +69,43 @@ protected:
     virtual Rows sends() = 0;
     /** Anything that decides which controls are shown. */
     virtual int signature() const { return 0; }
+    /** Moves the picture on and hands everything it shows to changed(). */
     virtual void refresh (double dt) = 0;
-    virtual void paintPicture (juce::Graphics&, juce::Rectangle<float>) = 0;
+    /** Draws into the whole well. The panel dims a switched off effect. */
+    virtual void paintPicture (juce::Graphics&, juce::Rectangle<float> well) = 0;
     /** The chosen type, behind the name of the effect. */
     virtual juce::String typeName() const { return {}; }
 
     void setTypes (const juce::String& id, juce::StringArray names, IconTabs::Painter, const juce::String& tooltip);
     juce::Component* slider (const juce::String& id, const char* label, const char* tip);
     juce::Component* value (const juce::String& id, const char* label, const char* tip);
-    /** How far the effect is ducked, at the right edge of its picture. */
-    void paintDuck (juce::Graphics&, juce::Rectangle<float>, float gain) const;
+    /** The numbers a picture is drawn from: it is painted again only when one of them moves. */
+    void changed (std::initializer_list<float> numbers);
+    /** The length of the effect in the picture's corner. */
+    static void paintLength (juce::Graphics&, juce::Rectangle<float> well, const juce::String& value, const juce::String& unit);
+    /** How far the effect is ducked, at the right edge of its picture: rises while the lead sings. */
+    void paintDuck (juce::Graphics&, juce::Rectangle<float> well) const;
+    void refreshDuck (const juce::String& id, float gain, double dt);
+    /** 0.88 in silence, 1 while the effect sounds; switched off it rests at 1 under the dimming. */
+    float glowing (float top) const { return 1.0f - 0.12f * on * (1.0f - level.norm (-50.0f, top)); }
+    st::Animated duckShown;          // its bar
+    float ducked = 0.0f;
     juce::Component* toggle (const juce::String& id, const char* label, const char* tip);
     TimeCell* timeCell (const juce::String& syncId, const juce::String& noteId, const juce::String& freeId, const char* label, const char* tip);
 
 private:
+    struct Picture : juce::Component
+    {
+        explicit Picture (EffectPanel& p) : panel (p) { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics&) override;
+        EffectPanel& panel;
+    };
+    StaticLayer frame { [this] (juce::Graphics& g, juce::Rectangle<float>) { paintFrame (g); } };      // card, name and divider
+    Picture picture { *this };
+    std::vector<float> drawn;
+    bool placed = false;
+    void paintFrame (juce::Graphics&) const;
+    float dimmed() const { return 0.5f + 0.5f * on; }
     juce::String title, onId;
     TogglePill power;
     std::unique_ptr<IconTabs> type;
@@ -88,6 +125,7 @@ public:
     void resized() override;
 
 private:
+    StaticLayer ground { paintDisplay, true };
     std::vector<std::unique_ptr<EffectPanel>> panels;      // delay, reverb, modulation, doubler
 };
 
