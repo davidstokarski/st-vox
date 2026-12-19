@@ -63,7 +63,6 @@ void TimeCell::resized()
 EffectPanel::EffectPanel (StVoxProcessor& p, const juce::String& name, const juce::String& switchId, juce::Colour c)
     : proc (p), colour (c), title (name), onId (switchId), power (p, switchId, {}, "Switches the " + name + " on or off")
 {
-    addAndMakeVisible (frame);
     addAndMakeVisible (picture);
     addAndMakeVisible (power);
     picture.setAlpha (dimmed());
@@ -108,7 +107,6 @@ TimeCell* EffectPanel::timeCell (const juce::String& s, const juce::String& n, c
 
 void EffectPanel::resized()
 {
-    frame.setBounds (getLocalBounds());
     auto r = getLocalBounds().reduced (pad).reduced (12, 10);
     power.setBounds (r.removeFromTop (22).removeFromRight (30));
     r.removeFromTop (8);
@@ -163,12 +161,12 @@ void EffectPanel::tick (double dt)
     }
     refresh (dt);
     for (auto* t : timeCells) t->refresh();
-    if (const int s = signature(); s != lastSignature) { lastSignature = s; resized(); frame.repaint(); picture.repaint(); }
+    if (const int s = signature(); s != lastSignature) { lastSignature = s; resized(); frameChanged(); picture.repaint(); }
     if (! easing && ! fresh) return;
     for (auto& c : owned) c->setAlpha (dimmed());
     if (type != nullptr) type->setAlpha (dimmed());
     picture.setAlpha (dimmed());
-    frame.repaint();
+    frameChanged();
 }
 
 void EffectPanel::paintFrame (juce::Graphics& g) const
@@ -190,14 +188,13 @@ void EffectPanel::paintFrame (juce::Graphics& g) const
     }
     const float y = (float) mix.getY() - 0.5f;
     st::paint::fadedLine (g, { box.getX() + 12.0f, y }, { box.getRight() - 12.0f, y }, juce::Colours::white.withAlpha (0.08f * dimmed()), 0.8f, 0.06f);
+    const bool layer = dimmed() < 1.0f;
+    if (layer) g.beginTransparencyLayer (dimmed());
+    style::paintWell (g, picture.getBounds().toFloat(), 11.0f);
+    if (layer) g.endTransparencyLayer();
 }
 
-void EffectPanel::Picture::paint (juce::Graphics& g)
-{
-    const auto r = getLocalBounds().toFloat();
-    style::paintWell (g, r, 11.0f);
-    panel.paintPicture (g, r);
-}
+void EffectPanel::Picture::paint (juce::Graphics& g) { panel.paintPicture (g, getLocalBounds().toFloat()); }
 
 void EffectPanel::paintLength (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& value, const juce::String& unit)
 {
@@ -661,7 +658,22 @@ EffectsView::EffectsView (StVoxProcessor& p)
     panels.push_back (std::make_unique<ReverbPanel> (p));
     panels.push_back (std::make_unique<ModPanel> (p));
     panels.push_back (std::make_unique<DoublerPanel> (p));
-    for (auto& panel : panels) addAndMakeVisible (*panel);
+    for (auto& panel : panels)
+    {
+        addAndMakeVisible (*panel);
+        panel->onFrameChange = [this, e = panel.get()] { ground.repaint (e->getBounds()); };
+    }
+}
+
+void EffectsView::paintGround (juce::Graphics& g, juce::Rectangle<float> r) const
+{
+    paintDisplay (g, r);
+    for (const auto& panel : panels)
+    {
+        juce::Graphics::ScopedSaveState state (g);
+        g.setOrigin (panel->getPosition());
+        panel->paintFrame (g);
+    }
 }
 
 void EffectsView::tick (double dt) { for (auto& p : panels) p->tick (dt); }

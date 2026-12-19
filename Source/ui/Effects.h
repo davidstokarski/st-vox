@@ -54,6 +54,9 @@ public:
     EffectPanel (StVoxProcessor&, const juce::String& title, const juce::String& onId, juce::Colour);
     void tick (double dt);
     void resized() final;
+    /** Card, name, divider and the well of the picture. The view draws them into its ground, as they rarely change. */
+    void paintFrame (juce::Graphics&) const;
+    std::function<void()> onFrameChange;
 
 protected:
     using Rows = std::vector<std::vector<juce::Component*>>;
@@ -100,11 +103,10 @@ private:
         void paint (juce::Graphics&) override;
         EffectPanel& panel;
     };
-    StaticLayer frame { [this] (juce::Graphics& g, juce::Rectangle<float>) { paintFrame (g); } };      // card, name and divider
     Picture picture { *this };
     std::vector<float> drawn;
     bool placed = false;
-    void paintFrame (juce::Graphics&) const;
+    void frameChanged() { if (onFrameChange) onFrameChange(); }
     float dimmed() const { return 0.5f + 0.5f * on; }
     juce::String title, onId;
     TogglePill power;
@@ -125,8 +127,9 @@ public:
     void resized() override;
 
 private:
-    StaticLayer ground { paintDisplay, true };
+    StaticLayer ground { [this] (juce::Graphics& g, juce::Rectangle<float> r) { paintGround (g, r); }, true };
     std::vector<std::unique_ptr<EffectPanel>> panels;      // delay, reverb, modulation, doubler
+    void paintGround (juce::Graphics&, juce::Rectangle<float>) const;
 };
 
 } // namespace stvox
