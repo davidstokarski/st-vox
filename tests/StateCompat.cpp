@@ -938,8 +938,10 @@ void testWindow (const Released& rel)
         vox->driveFramesManually();
         vox->setVisible (true);   // never on the desktop, only so that clicks find their component
         struct Step { const char* what; float x, y; const char* state; };
-        for (const Step& s : { Step { "the Gate card", 492.0f, 492.0f, "ui_gate" }, { "its More", 448.0f, 492.0f, "ui_gate_more" }, { "the Harmonies tab", 550.0f, 92.0f, "ui_harmonies" },
-                               { "the third pair", 100.0f, 590.0f, "ui_pair" }, { "the Effects tab", 654.0f, 92.0f, "ui_effects" }, { "the Correction tab", 446.0f, 92.0f, "ui_back" } })
+        const Step steps[] = { { "the Gate card", 492.0f, 492.0f, "ui_gate" }, { "its More", 448.0f, 492.0f, "ui_gate_more" },
+                               { "the Harmonies tab", 550.0f, 92.0f, "ui_harmonies" }, { "the third pair", 100.0f, 590.0f, "ui_pair" },
+                               { "the Effects tab", 654.0f, 92.0f, "ui_effects" }, { "the Correction tab", 446.0f, 92.0f, "ui_back" } };
+        for (auto& s : steps)
         {
             click (*vox, s.x, s.y);
             expectFormat (save (p), session (s.state), juce::String ("after a click on ") + s.what + " (" + juce::String (s.x) + ", " + juce::String (s.y) + ")");
