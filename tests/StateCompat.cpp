@@ -72,7 +72,7 @@ struct Tally
         ++count;
         if (! ok) { ++bad; if (examples.size() < 6) examples.add (example); }
     }
-    void near (double got, double expected, double tolerance, const juce::String& name)
+    void isNear (double got, double expected, double tolerance, const juce::String& name)
     {
         const double d = std::abs (got - expected);
         worst = juce::jmax (worst, d);
@@ -298,7 +298,7 @@ void expectValues (StVoxProcessor& p, const Released& rel, const juce::String& s
     for (auto& r : rel.params)
     {
         if (except.contains (r.id)) continue;
-        if (auto* q = p.apvts.getParameter (r.id)) t.near (q->getValue(), r.values.at (state), tolerance, r.id);
+        if (auto* q = p.apvts.getParameter (r.id)) t.isNear (q->getValue(), r.values.at (state), tolerance, r.id);
         else t.add (false, r.id + " is gone");
     }
 }
@@ -418,10 +418,10 @@ void testParameters (const Released& rel)
         labels.add (q->getLabel() == r.label, r.id);
         automatable.add (q->isAutomatable() == r.automatable, r.id);
         steps.add (stepsOf (*q) == r.steps, r.id + " has " + juce::String (stepsOf (*q)) + ", had " + juce::String (r.steps));
-        defaults.near (q->getDefaultValue(), r.def, kValueTolerance, r.id);
+        defaults.isNear (q->getDefaultValue(), r.def, kValueTolerance, r.id);
         for (auto& [percent, t] : r.text)
             text.add (q->getText (atPercent (percent), 200) == t, r.id + " at " + juce::String (percent) + "%: " + q->getText (atPercent (percent), 200) + ", was " + t);
-        for (auto& [t, value] : r.typed) typed.near (q->getValueForText (t), value, kValueTolerance, r.id + " \"" + t + "\"");
+        for (auto& [t, value] : r.typed) typed.isNear (q->getValueForText (t), value, kValueTolerance, r.id + " \"" + t + "\"");
         if (r.steps > 0)
         {
             juce::StringArray c;
@@ -453,7 +453,7 @@ void testRanges (const Released& rel)
             auto* q = p.apvts.getParameter (r.id);
             const auto it = old.find (r.id);
             if (q == nullptr || it == old.end()) { t.add (false, r.id + " missing"); continue; }
-            t.near (q->convertFrom0to1 (atPercent (percent)), it->second, plainTolerance (it->second, *q), r.id + " at " + juce::String (percent) + "%");
+            t.isNear (q->convertFrom0to1 (atPercent (percent)), it->second, plainTolerance (it->second, *q), r.id + " at " + juce::String (percent) + "%");
         }
     }
     std::cout << "    " << t.count << " points across the ranges, largest difference " << t.worst << "\n";
@@ -464,7 +464,7 @@ void expectPlain (StVoxProcessor& p, const Saved& old, const juce::String& what)
 {
     Tally t (what);
     for (auto& [id, plain] : old.plain)
-        if (auto* q = p.apvts.getParameter (id)) t.near (q->convertFrom0to1 (q->getValue()), plain, plainTolerance (plain, *q), id);
+        if (auto* q = p.apvts.getParameter (id)) t.isNear (q->convertFrom0to1 (q->getValue()), plain, plainTolerance (plain, *q), id);
     worstPlain = juce::jmax (worstPlain, t.worst);
 }
 
@@ -547,7 +547,7 @@ void testStates (const Released& rel)
         const auto measured = p.getEngine().shape.measured();
         Tally t ("the Shape analysis is restored");
         t.add (profile.size() == (int) measured.size() && p.getEngine().shape.hasMeasured(), juce::String (profile.size()) + " bands");
-        for (int i = 0; i < juce::jmin (profile.size(), (int) measured.size()); ++i) t.near (measured[(size_t) i], profile[i].getFloatValue(), 1.0e-6, "band " + juce::String (i));
+        for (int i = 0; i < juce::jmin (profile.size(), (int) measured.size()); ++i) t.isNear (measured[(size_t) i], profile[i].getFloatValue(), 1.0e-6, "band " + juce::String (i));
         const std::pair<const char*, int> locks[] = { { "default", 15 }, { "ui_large", 0 }, { "ui_small", 127 }, { "ui_largest", 9 } };
         for (auto& [s, bits] : locks)
         {
@@ -595,7 +595,7 @@ void testPresets (const Released& rel)
         expectValues (p, rel, state, "factory preset " + old.presetName, kReloadTolerance, usuallyKept());
         {
             Tally t (old.presetName + " leaves what is locked alone");
-            for (auto& r : rel.params) if (usuallyKept().contains (r.id)) t.near (p.param (r.id).getValue(), r.values.at ("dense"), kReloadTolerance, r.id);
+            for (auto& r : rel.params) if (usuallyKept().contains (r.id)) t.isNear (p.param (r.id).getValue(), r.values.at ("dense"), kReloadTolerance, r.id);
         }
         const Saved now (save (p));
         check (now.presetName == old.presetName && now.presetIndex == old.presetIndex, old.presetName + " is remembered in the session");
@@ -708,7 +708,7 @@ void testPresetFolder (const Released& rel)
                 auto *x = now->getFirstChildElement()->getChildByAttribute ("id", id);
                 auto *q = p.apvts.getParameter (id);
                 if (x == nullptr || q == nullptr) t.add (false, id + " is gone");
-                else t.near (x->getDoubleAttribute ("value"), e->getDoubleAttribute ("value"), plainTolerance (e->getDoubleAttribute ("value"), *q), id);
+                else t.isNear (x->getDoubleAttribute ("value"), e->getDoubleAttribute ("value"), plainTolerance (e->getDoubleAttribute ("value"), *q), id);
             }
         st::pumpMessages (0.01);
     }
@@ -772,7 +772,7 @@ void testOddStates (const Released& rel)
         }));
         expectValues (p, rel, state, "state with missing parameters: the others", kValueTolerance, missing);
         Tally t ("missing parameters are at their default in a new instance");
-        for (auto& id : missing) t.near (p.param (id).getValue(), p.param (id).getDefaultValue(), kValueTolerance, id);
+        for (auto& id : missing) t.isNear (p.param (id).getValue(), p.param (id).getDefaultValue(), kValueTolerance, id);
     }
 
     // garbage changes nothing
@@ -980,7 +980,7 @@ void testWindow (const Released& rel)
         const auto now = juce::StringArray::fromTokens (p.uiState.getProperty ("shapeProfile").toString(), " ", {}), was = juce::StringArray::fromTokens (Saved (session ("shape_heard")).ui["shapeProfile"], " ", {});
         Tally t ("a Shape analysis started with Analyze (547, 562) is saved as shapeProfile");
         t.add (now.size() == was.size(), juce::String (now.size()) + " bands, had " + juce::String (was.size()));
-        for (int i = 0; i < juce::jmin (now.size(), was.size()); ++i) t.near (now[i].getDoubleValue(), was[i].getDoubleValue(), 0.011, "band " + juce::String (i));
+        for (int i = 0; i < juce::jmin (now.size(), was.size()); ++i) t.isNear (now[i].getDoubleValue(), was[i].getDoubleValue(), 0.011, "band " + juce::String (i));
     }
 }
 
@@ -1247,7 +1247,7 @@ void testOldBinary (const Released& rel)
                 const auto it = now.plain.find (id);
                 // parameters of the first build that were dropped before the release stay in its sessions untouched
                 if (it == now.plain.end()) t.add (false, step + " " + id + " is gone");
-                else t.near (it->second, value, sameArithmetic || q == nullptr ? 0.0 : plainTolerance (value, *q), step + " " + id);
+                else t.isNear (it->second, value, sameArithmetic || q == nullptr ? 0.0 : plainTolerance (value, *q), step + " " + id);
             }
             t.add (was.ui == now.ui, step + ": editor state");
             return std::pair { a, b };
@@ -1279,7 +1279,7 @@ void testOldBinary (const Released& rel)
             {
                 Tally t (what + " has the same values");
                 for (auto& r : rel.params)
-                    if (auto* q = p.apvts.getParameter (r.id)) t.near (fresh.get (r), q->getValue(), kReloadTolerance, r.id);
+                    if (auto* q = p.apvts.getParameter (r.id)) t.isNear (fresh.get (r), q->getValue(), kReloadTolerance, r.id);
             }
             const Saved back (fresh.save());
             check (back.presetName == now.presetName && back.ui == now.ui, what + " has the same preset name, analysis, locks and window");
@@ -1312,7 +1312,7 @@ void testOldBinary (const Released& rel)
         if (sameArithmetic)
             for (size_t b = 0; b < now.sound.hashes.size(); ++b) sound.add (now.sound.hashes[b] == was.hashes[b], name + " stretch " + juce::String ((int) b));
         else
-            for (size_t k = 0; k < now.sound.levels.size(); ++k) sound.near (juce::jmax (-80.0f, now.sound.levels[k]), juce::jmax (-80.0f, was.levels[k]), kLevelTolerance, name);
+            for (size_t k = 0; k < now.sound.levels.size(); ++k) sound.isNear (juce::jmax (-80.0f, now.sound.levels[k]), juce::jmax (-80.0f, was.levels[k]), kLevelTolerance, name);
     }
     check (silent <= 2, "nearly all of the random settings can be heard");
 }
