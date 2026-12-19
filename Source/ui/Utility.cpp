@@ -315,10 +315,12 @@ void UtilityBar::tick (double dt)
 {
     tabs.tick (dt);
     const auto a = proc.inputMeter.read(), b = proc.outputMeter.read();
-    auto db = [] (float v) { return juce::Decibels::gainToDecibels (v, -100.0f); };
+    // the first reading holds the loudest peak since the last window was closed: not something to show as a held peak
+    auto db = [this] (float v) { return started ? juce::Decibels::gainToDecibels (v, -100.0f) : -100.0f; };
     inMeter.update (db (a.peak[0]), db (proc.isStereoMode() ? a.peak[1] : a.peak[0]), dt);
     outMeter.update (db (b.peak[0]), db (b.peak[1]), dt);
     limitMeter.update (proc.getEngine().limiter.meterReductionDb.load(), 0.0f, dt);
+    started = true;
     if ((lockClock += dt) > 0.2)
     {
         lockClock = 0.0;

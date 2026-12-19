@@ -44,6 +44,7 @@ public:
     explicit UprightMeter (Kind k) : kind (k) { setInterceptsMouseClicks (false, false); }
     /** Levels in dB, or the reduction (negative dB) in `left`. */
     void update (float left, float right, double dt);
+    float getHeldPeak() const noexcept { return juce::jmax (peakA.db, peakB.db); }
     void paint (juce::Graphics&) override;
 
 private:
@@ -92,6 +93,7 @@ public:
 private:
     StVoxProcessor& proc;
     std::unique_ptr<st::Knob> input, ceiling, output;
+    bool started = false;                       // the meters have been read once
     UprightMeter inMeter { UprightMeter::Kind::level }, outMeter { UprightMeter::Kind::level }, limitMeter { UprightMeter::Kind::reduction };
     SlideSwitch mode, monitoring;
     ReferencePitch reference;

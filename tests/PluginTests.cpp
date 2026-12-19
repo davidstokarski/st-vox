@@ -1564,6 +1564,23 @@ static void testFrameTime()
     }
 }
 
+/** A window that opens does not show a peak from before. */
+static void testHeldPeak()
+{
+    Window w (0);
+    juce::AudioBuffer<float> loud (2, 400);
+    for (int c = 0; c < 2; ++c) juce::FloatVectorOperations::fill (loud.getWritePointer (c), 2.0f, 400);
+    juce::MidiBuffer midi;
+    w.p->processBlock (loud, midi);
+    w.ed->stepFrame (1.0 / 60.0);
+    auto held = [&] { float most = -100.0f; everyChild<UprightMeter> (*w.ed, [&] (UprightMeter& m) { most = juce::jmax (most, m.getHeldPeak()); }); return most; };
+    check (held() < -60.0f, "an opening window shows an old peak: " + juce::String (held(), 1) + " dB");
+    for (int c = 0; c < 2; ++c) juce::FloatVectorOperations::fill (loud.getWritePointer (c), 2.0f, 400);
+    w.p->processBlock (loud, midi);
+    w.ed->stepFrame (1.0 / 60.0);
+    check (held() > 0.0f, "a peak over 0 dB is not held");
+}
+
 static void testEditor()
 {
     std::cout << "Editor: gestures, popovers, text, time per frame\n";
@@ -1572,6 +1589,7 @@ static void testEditor()
     testGestures();
     testPopovers();
     testStripText();
+    testHeldPeak();
     testFrameTime();
     Favorites::testStore = nullptr;
 }
