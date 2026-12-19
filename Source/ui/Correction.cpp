@@ -24,6 +24,29 @@ namespace
         g.drawRoundedRectangle (r.reduced (0.35f), radius - 0.35f, 0.7f);
     }
 
+    /** The glass of a card whose width is changing: both ends from one picture, its middle stretched between them. */
+    void drawMovingGlass (juce::Graphics& g, juce::Rectangle<float> box)
+    {
+        constexpr int wide = 96, end = 32, tall = ModuleCard::height + 2 * ModuleCard::pad;
+        const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+        const auto key = juce::String ("stvox moving card " + juce::String (scale, 3)).hashCode64();
+        auto glass = juce::ImageCache::getFromHashCode (key);
+        if (glass.isNull())
+        {
+            glass = juce::Image (juce::Image::ARGB, juce::roundToInt (wide * scale), juce::roundToInt (tall * scale), true);
+            juce::Graphics ig (glass);
+            ig.addTransform (juce::AffineTransform::scale (scale));
+            style::paintCard (ig, juce::Rectangle<float> (wide, tall).reduced ((float) ModuleCard::pad), 13.8f, style::controlColour(), 0.0f);
+            juce::ImageCache::addImageToCache (glass, key);
+        }
+        const auto all = box.expanded ((float) ModuleCard::pad).toNearestInt();
+        const int pe = juce::roundToInt (end * scale), pw = glass.getWidth(), ph = glass.getHeight();
+        g.setOpacity (1.0f);
+        g.drawImage (glass, all.getX(), all.getY(), end, tall, 0, 0, pe, ph);
+        g.drawImage (glass, all.getX() + end, all.getY(), all.getWidth() - 2 * end, tall, pe, 0, pw - 2 * pe, ph);
+        g.drawImage (glass, all.getRight() - end, all.getY(), end, tall, pw - pe, 0, pe, ph);
+    }
+
     //==============================================================================
     struct TuneDetail : ModuleDetail
     {
@@ -388,6 +411,7 @@ ModuleCard::ModuleCard (StVoxProcessor& p, Module m, SpectrumDisplay* eq)
     heroes.front()->setVisible (true);
     addAndMakeVisible (power);
     addAndMakeVisible (clip);
+    detail->setBufferedToImage (true);          // fades as one picture
     clip.addAndMakeVisible (*detail);
     clip.setVisible (false);
     if (detail->hasMore())
@@ -430,7 +454,9 @@ void ModuleCard::setOpenness (float o)
     clip.setVisible (a > 0.01f);
     detail->setAlpha (a * (lit ? 1.0f : 0.5f));
     more.setAlpha (a);
-    if (! same) face.repaint();
+    const bool moves = (o > 0.0f && o < 1.0f) || ! juce::exactlyEqual (depth.current, depth.target);
+    if (! same || moves != widening) face.repaint();
+    widening = moves;
 }
 
 bool ModuleCard::tick (double dt, bool onScreen)
@@ -483,7 +509,14 @@ void ModuleCard::paintFace (juce::Graphics& g) const
 {
     const auto& t = st::Theme::get();
     const auto r = getBox();
-    style::paintCard (g, r, 13.8f, style::controlColour(), juce::jmax (openness, lifted ? 0.8f : hover ? 0.22f : 0.0f));
+    const float outline = juce::jmax (openness, lifted ? 0.8f : hover ? 0.22f : 0.0f);
+    if (widening)
+    {
+        drawMovingGlass (g, r);
+        g.setColour (style::controlColour().withAlpha (0.55f * outline));           // as paintCard outlines a card
+        g.drawRoundedRectangle (r.reduced (0.4f), 13.4f, 0.85f);
+    }
+    else style::paintCard (g, r, 13.8f, style::controlColour(), outline);
     g.setFont (st::fonts::semibold (13.7f));
     g.setColour (lit ? (openness > 0.5f || hover ? t.text : t.text.withAlpha (0.88f)) : t.textFaint);
     g.drawText (style::moduleName (module), juce::Rectangle<float> (r.getX() + (float) inset + 1.0f, r.getY() + 8.0f, (float) closedWidth - 50.0f, 20.0f), juce::Justification::centredLeft, false);
@@ -722,7 +755,7 @@ void CardRow::tick (double dt)
                 drag (pointer);
             }
         }
-        else for (auto& o : opened) if (! juce::exactlyEqual (o.current, o.target)) { o.tick (dt, 13.0f); moving = true; }
+        else for (auto& o : opened) if (! juce::exactlyEqual (o.current, o.target)) { o.tick (dt, 13.0f); if (std::abs (o.current - o.target) < 0.001f) o.snap (o.target); moving = true; }
         for (auto& g : glide) if (! juce::exactlyEqual (g.current, g.target)) { g.tick (dt, 14.0f); if (std::abs (g.current) < 0.3f) g.snap (0.0f); moving = true; }
         if (! juce::exactlyEqual (scroll.current, scroll.target)) { scroll.tick (dt, dragging ? 40.0f : 13.0f); if (std::abs (scroll.current - scroll.target) < 0.2f) scroll.snap (scroll.target); moving = true; }
         placed = true;
@@ -822,7 +855,6 @@ void CorrectionView::select (Module m, bool animate)
         if (visible) displays[(size_t) selected]->shown (true);
         fade.snap (animate ? 0.0f : 1.0f);
         fade.setTarget (1.0f);
-        displays[(size_t) selected]->setAlpha (fade.current);
         row.open (m, animate);
     }
 }
@@ -833,7 +865,8 @@ void CorrectionView::tick (double dt)
     if (fade.current < 1.0f)
     {
         fade.tick (dt, 16.0f);
-        displays[(size_t) selected]->setAlpha (fade.current);
+        if (fade.current > 0.98f) fade.snap (1.0f);
+        repaint (screen);
     }
     row.tick (dt);
 }
@@ -848,6 +881,14 @@ void CorrectionView::resized()
         d->setBounds (screen);
         d->setFloor ((float) screen.getHeight() - 10.0f);
     }
+}
+
+/** A display that has just been opened comes out of the dark (a veil costs far less than a transparent display). */
+void CorrectionView::paintOverChildren (juce::Graphics& g)
+{
+    if (fade.current >= 1.0f) return;
+    g.setColour (juce::Colour (0xff131216).withAlpha (1.0f - fade.current));
+    g.fillRect (screen);
 }
 
 } // namespace stvox

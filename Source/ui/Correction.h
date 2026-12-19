@@ -124,6 +124,7 @@ private:
     st::Animated depth;                                    // 1 = the rare columns are shown
     float openness = 0.0f;
     bool hover = false, lit = true, lifted = false, pressed = false;
+    bool widening = false;                                 // its width is changing
 
     void paintFace (juce::Graphics&) const;
     juce::Rectangle<float> getBox() const { return getLocalBounds().toFloat().reduced ((float) pad); }
@@ -197,6 +198,7 @@ public:
     style::Module getSelected() const noexcept { return selected; }
     SpectrumDisplay& getEqDisplay() noexcept { return eq; }
 
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
 private:
