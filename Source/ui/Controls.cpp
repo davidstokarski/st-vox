@@ -197,6 +197,25 @@ namespace
 
 void FillSlider::paint (juce::Graphics& g)
 {
+    // Dozens of fields are on screen and hardly ever change: each keeps its picture, together with everything that is in it.
+    // Only at whole pixel scales, where the picture falls exactly on the pixels; otherwise it would soften the text.
+    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    if (scale < 1.0f || std::abs (scale - std::round (scale)) > 0.001f) { picture = {}; draw (g); return; }
+    Shown now { label, valueText(), normValue, origin(), scale, colour, getLocalBounds(), (isMouseOver() || dragging) && isEnabled(), dragging, isEnabled(), isTyping(), bipolar };
+    if (picture.isNull() || ! (now == shown))
+    {
+        picture = juce::Image (juce::Image::ARGB, juce::jmax (1, juce::roundToInt ((float) getWidth() * scale)), juce::jmax (1, juce::roundToInt ((float) getHeight() * scale)), true);
+        juce::Graphics into (picture);
+        into.addTransform (juce::AffineTransform::scale (scale));
+        draw (into);
+        shown = now;
+    }
+    g.setOpacity (1.0f);
+    g.drawImageTransformed (picture, juce::AffineTransform::scale (1.0f / scale));
+}
+
+void FillSlider::draw (juce::Graphics& g)
+{
     const auto& t = st::Theme::get();
     const bool active = (isMouseOver() || dragging) && isEnabled();
     style::paintLabel (g, label, getLocalBounds().toFloat().withHeight ((float) labelHeight - 2.0f).withTrimmedLeft (1.0f), juce::Justification::centredLeft, active);

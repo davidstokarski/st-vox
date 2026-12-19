@@ -66,6 +66,25 @@ public:
     juce::Rectangle<float> bar() const { return getLocalBounds().toFloat().removeFromBottom ((float) barHeight); }
 
 private:
+    /** Everything the picture of a field depends on. */
+    struct Shown
+    {
+        juce::String label, value;
+        float norm = 0.0f, origin = 0.0f, scale = 0.0f;
+        juce::Colour colour;
+        juce::Rectangle<int> bounds;
+        bool active = false, dragging = false, enabled = false, typing = false, bipolar = false;
+        bool operator== (const Shown& o) const
+        {
+            return juce::exactlyEqual (norm, o.norm) && juce::exactlyEqual (origin, o.origin) && juce::exactlyEqual (scale, o.scale)
+                && label == o.label && value == o.value && colour == o.colour && bounds == o.bounds && active == o.active
+                && dragging == o.dragging && enabled == o.enabled && typing == o.typing && bipolar == o.bipolar;
+        }
+    };
+    Shown shown;
+    juce::Image picture;
+    void draw (juce::Graphics&);
+
     juce::Point<float> travel() const override { return { juce::jmax (60.0f, bar().getWidth()), 170.0f }; }
     juce::Rectangle<int> entryArea() const override { return bar().toNearestInt().reduced (2, 2); }
 };
