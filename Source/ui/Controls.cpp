@@ -441,7 +441,7 @@ void IconTabs::paint (juce::Graphics& g)
         const bool active = i == index(), over = i == hover;
         const auto r = cell (i);
         painter (g, i, juce::Rectangle<float> (26.0f, 20.0f).withCentre ({ r.getCentreX(), r.getCentreY() - 2.0f }), active ? t.text : over ? t.textDim : juce::Colour (0xff6d6b75));
-        if (active) style::paintUnderline (g, r.getCentreX(), r.getBottom() - 3.6f, 9.0f, 3.5f, 2, colour, 1.5f);
+        if (active) style::paintUnderline (g, r.getCentreX(), r.getBottom() - 3.4f, 9.0f, 3.4f, 2, colour, 1.5f);
     }
 }
 
