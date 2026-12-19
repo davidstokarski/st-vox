@@ -20,6 +20,7 @@ public:
     void openScaleEditor() { if (scaleEditor == nullptr) toggleScaleEditor(); }
     stvox::CorrectionView& getCorrection() noexcept { return correction; }
     stvox::HarmoniesView& getHarmonies() noexcept { return harmonies; }
+    using st::EditorBase::getContent;
     stvox::UtilityBar& getUtility() noexcept { return utility; }
     st::HeaderBar& getHeader() noexcept { return header; }
     void openMultiView();
