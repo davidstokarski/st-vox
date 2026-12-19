@@ -9,6 +9,16 @@ namespace
 {
     juce::String favoriteKey (const st::PresetManager::Preset& p) { return "vox.favorite." + juce::String (p.isFactory ? "factory/" : "user/") + p.name; }
     const char* const kMine = "My presets";
+    /** The chosen row: a light patch, with a fine warm edge where something is loaded. */
+    void paintRow (juce::Graphics& g, juce::Rectangle<float> r, bool on, bool edge)
+    {
+        g.setColour (juce::Colours::white.withAlpha (on ? 0.07f : 0.035f));
+        g.fillRoundedRectangle (r, 7.6f);
+        if (! edge) return;
+        g.setColour (style::controlColour().withAlpha (0.4f));
+        g.drawRoundedRectangle (r.reduced (0.4f), 7.2f, 0.8f);
+    }
+
     constexpr int kAll = 0, kFavorites = 1, groupHeight = 25, groupWidth = 142;
 }
 
@@ -30,10 +40,9 @@ PresetBrowser::PresetBrowser (StVoxProcessor& p) : st::Popover ("Presets"), proc
     search.setFont (st::fonts::medium (12.5f));
     search.setTextToShowWhenEmpty ("Search", t.textFaint);
     search.setJustification (juce::Justification::centredLeft);
-    search.setIndents (9, 0);
-    search.setColour (juce::TextEditor::backgroundColourId, juce::Colours::black.withAlpha (0.34f));
-    search.setColour (juce::TextEditor::outlineColourId, juce::Colours::white.withAlpha (0.06f));
-    search.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::white.withAlpha (0.20f));
+    search.setIndents (11, 0);
+    for (auto id : { juce::TextEditor::backgroundColourId, juce::TextEditor::outlineColourId, juce::TextEditor::focusedOutlineColourId })
+        search.setColour (id, juce::Colours::transparentBlack);          // its pill is drawn by paintContent
     search.setColour (juce::TextEditor::textColourId, t.text);
     search.onTextChange = [this] { refilter(); };
     search.onReturnKey = [this] { requestClose(); };
@@ -200,6 +209,12 @@ void PresetBrowser::layoutContent (juce::Rectangle<int> r)
 
 void PresetBrowser::paintContent (juce::Graphics& g)
 {
+    const auto field = search.getBounds().toFloat();
+    const bool active = search.hasKeyboardFocus (true);
+    g.setColour (juce::Colour (0xff0a090c).withAlpha (0.55f));
+    g.fillRoundedRectangle (field, field.getHeight() * 0.5f);
+    g.setColour (active ? style::controlColour().withAlpha (0.45f) : juce::Colours::white.withAlpha (0.13f));
+    g.drawRoundedRectangle (field.reduced (0.4f), field.getHeight() * 0.5f - 0.4f, 0.8f);
     const float x = (float) groupList.getRight() + 9.5f;
     st::paint::fadedLine (g, { x, (float) list.getY() }, { x, (float) list.getBottom() }, juce::Colours::white.withAlpha (0.10f), 1.0f, 0.2f);
 }
@@ -225,11 +240,7 @@ void PresetBrowser::Groups::paint (juce::Graphics& g)
     {
         const auto r = row (i);
         const bool on = owner.group == i && ! owner.searching();
-        if (on || i == hover)
-        {
-            g.setColour (juce::Colours::white.withAlpha (on ? 0.085f : 0.035f));
-            g.fillRoundedRectangle (r.toFloat().reduced (0.0f, 1.0f), 5.0f);
-        }
+        if (on || i == hover) paintRow (g, r.toFloat().reduced (0.0f, 1.0f), on, false);
         g.setFont (st::fonts::medium (12.5f));
         g.setColour (on ? t.text : i == hover ? t.text.withAlpha (0.85f) : t.textDim);
         g.drawText (owner.groups[i], r.withTrimmedLeft (10), juce::Justification::centredLeft, true);
@@ -294,15 +305,15 @@ void PresetBrowser::List::paint (juce::Graphics& g)
         const int index = owner.shown[(size_t) i];
         const auto& p = all[(size_t) index];
         const bool on = index == current, over = i == hover, kept = owner.starred[(size_t) index];
-        if (on || over)
-        {
-            g.setColour (juce::Colours::white.withAlpha (on ? 0.085f : 0.035f));
-            g.fillRoundedRectangle (r.reduced (0.0f, 1.0f), 5.0f);
-        }
+        if (on || over) paintRow (g, r.reduced (0.0f, 1.0f), on, on);
         if (on)
         {
-            g.setColour (t.accent);
-            g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ r.getX() + 10.5f, r.getCentreY() }));
+            // the mark of the chosen: three short threads
+            for (int k = -1; k <= 1; ++k)
+            {
+                g.setColour (t.accent.withAlpha (k == 0 ? 1.0f : 0.45f));
+                g.fillRoundedRectangle (juce::Rectangle<float> (7.0f, k == 0 ? 1.5f : 0.8f).withCentre ({ r.getX() + 12.0f, r.getCentreY() + 2.1f * (float) k }), 0.7f);
+            }
         }
         g.setFont (st::fonts::medium (13.0f));
         g.setColour (on ? t.text : t.text.withAlpha (over ? 0.95f : 0.80f));
@@ -369,7 +380,7 @@ void PresetName::paint (juce::Graphics& g)
     const auto& t = st::Theme::get();
     const float w = juce::jmin ((float) getWidth() - 40.0f, st::fonts::stringWidth (st::fonts::medium (14.0f), proc.presets.getCurrentName()));
     const float x = (float) getWidth() * 0.5f - w * 0.5f - 13.0f;
-    st::icons::draw (g, st::icons::Icon::chevronDown, juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ x, (float) getHeight() * 0.5f + 0.5f }), t.textDim, 2.2f);
+    style::paintChevron (g, { x, (float) getHeight() * 0.5f + 0.5f }, t.textDim);
 }
 
 void PresetName::mouseDown (const juce::MouseEvent& e)

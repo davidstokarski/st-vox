@@ -67,7 +67,7 @@ namespace
             g.setColour (isEnabled() ? ink : t.textFaint);
             const float angle = end * (2.0f * normValue - 1.0f), from = bipolar ? 0.0f : -end, at = r - 3.8f * unit;
             if (bipolar && std::abs (normValue - param.convertTo0to1 (0.0f)) < 0.004f)
-                g.drawLine (juce::Line<float> (c.getPointOnCircumference (r - 6.9f * unit, 0.0f), c.getPointOnCircumference (r - 2.75f * unit, 0.0f)), 1.9f);
+                g.fillRoundedRectangle (juce::Rectangle<float> (1.9f, 6.0f * unit).withCentre ({ c.x, c.y - r + 4.8f * unit }), 0.95f);
             else if (! bipolar && normValue < 0.005f) g.fillEllipse (juce::Rectangle<float> (2.8f, 2.8f).withCentre (c.getPointOnCircumference (at, -end)));
             else arc (at, from, angle, 2.2f);
 

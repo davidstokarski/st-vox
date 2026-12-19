@@ -65,6 +65,12 @@ void paintBackdrop (juce::Graphics& g, juce::Rectangle<float> r)
     g.fillRect (r);
 }
 
+void paintHeader (juce::Graphics& g, juce::Rectangle<float> r)
+{
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1b1a1e), 0.0f, r.getY(), juce::Colour (0xff161518), 0.0f, r.getBottom(), false));
+    g.fillRect (r);
+}
+
 void paintTray (juce::Graphics& g, juce::Rectangle<float> r)
 {
     const auto& t = st::Theme::get();
@@ -74,16 +80,44 @@ void paintTray (juce::Graphics& g, juce::Rectangle<float> r)
     g.fillRect (r.withHeight (0.8f));
 }
 
+namespace
+{
+    constexpr int kCardMargin = 12;                  // room for the shadow around a card
+
+    /** Shadow, glass and the light on the upper edge. Soft gradients are by far the costliest part of a frame, and a card's only
+        change with its size: they are drawn once per size and scale (the image cache drops what is not shown for a while). */
+    juce::Image cardGlass (float w, float h, float radius, float scale)
+    {
+        const auto key = juce::String ("ST Vox card ") + juce::String (w, 2) + " " + juce::String (h, 2) + " " + juce::String (radius, 2) + " " + juce::String (scale, 3);
+        const auto hash = key.hashCode64();
+        if (auto ready = juce::ImageCache::getFromHashCode (hash); ready.isValid()) return ready;
+        juce::Image image (juce::Image::ARGB, juce::roundToInt (std::ceil ((w + 2.0f * kCardMargin) * scale)), juce::roundToInt (std::ceil ((h + 2.0f * kCardMargin) * scale)), true);
+        {
+            juce::Graphics g (image);
+            g.addTransform (juce::AffineTransform::scale (scale));
+            const juce::Rectangle<float> box ((float) kCardMargin, (float) kCardMargin, w, h);
+            st::paint::softShadow (g, box, radius, 8.0f, 0.34f);
+            juce::ColourGradient glass (juce::Colour (0xff34323a).withAlpha (0.55f), 0.0f, box.getY(), juce::Colour (0xff17161a).withAlpha (0.78f), 0.0f, box.getBottom(), false);
+            glass.addColour (0.4, juce::Colour (0xff222127).withAlpha (0.62f));
+            g.setGradientFill (glass);
+            g.fillRoundedRectangle (box, radius);
+            juce::ColourGradient light (juce::Colours::white.withAlpha (0.19f), 0.0f, box.getY(), juce::Colours::white.withAlpha (0.0f), 0.0f, box.getY() + box.getHeight() * 0.3f, false);
+            g.setGradientFill (light);
+            g.drawRoundedRectangle (box.reduced (0.4f), radius - 0.4f, 0.85f);
+        }
+        juce::ImageCache::addImageToCache (image, hash);
+        return image;
+    }
+}
+
 void paintCard (juce::Graphics& g, juce::Rectangle<float> box, float radius, juce::Colour tint, float lit)
 {
-    st::paint::softShadow (g, box, radius, 8.0f, 0.34f);
-    juce::ColourGradient glass (juce::Colour (0xff34323a).withAlpha (0.55f), 0.0f, box.getY(), juce::Colour (0xff17161a).withAlpha (0.78f), 0.0f, box.getBottom(), false);
-    glass.addColour (0.4, juce::Colour (0xff222127).withAlpha (0.62f));
-    g.setGradientFill (glass);
-    g.fillRoundedRectangle (box, radius);
-    juce::ColourGradient edge (juce::Colours::white.withAlpha (0.28f), 0.0f, box.getY(), juce::Colours::white.withAlpha (0.12f), 0.0f, box.getBottom(), false);
-    edge.addColour (0.3, juce::Colours::white.withAlpha (0.11f));
-    g.setGradientFill (edge);
+    if (box.getWidth() < 1.0f || box.getHeight() < 1.0f) return;
+    const float scale = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    g.setOpacity (1.0f);
+    g.drawImageTransformed (cardGlass (box.getWidth(), box.getHeight(), radius, scale),
+                            juce::AffineTransform::scale (1.0f / scale).translated (box.getX() - (float) kCardMargin, box.getY() - (float) kCardMargin));
+    g.setColour (juce::Colours::white.withAlpha (0.112f));       // the edge itself is drawn live: sharp at every window size
     g.drawRoundedRectangle (box.reduced (0.4f), radius - 0.4f, 0.85f);
     if (lit <= 0.01f) return;
     g.setColour (tint.withAlpha (0.55f * lit));
@@ -120,7 +154,7 @@ void paintChevron (juce::Graphics& g, juce::Point<float> c, juce::Colour colour,
 void paintUnderline (juce::Graphics& g, float x, float y, float half, float step, int lines, juce::Colour colour, float thickness)
 {
     static constexpr float alpha[] = { 1.0f, 0.45f, 0.2f };
-    const float pitch = step * 0.43f;
+    constexpr float pitch = 2.35f;
     for (int i = 0; i < juce::jmin (3, lines); ++i)
     {
         const float w = half - step * (float) i, h = i == 0 ? thickness : juce::jmin (thickness, 1.1f);

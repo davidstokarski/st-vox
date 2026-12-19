@@ -131,6 +131,7 @@ void StVoxEditor::paintBackground (juce::Graphics& g, juce::Rectangle<int> area)
         juce::Graphics bg (backdrop);
         bg.addTransform (juce::AffineTransform::scale (pixelScale));
         style::paintBackdrop (bg, full.toFloat());
+        style::paintHeader (bg, full.toFloat().withHeight ((float) headerHeight));
     }
     g.drawImage (backdrop, area.toFloat(), juce::RectanglePlacement::stretchToFit);
 }
