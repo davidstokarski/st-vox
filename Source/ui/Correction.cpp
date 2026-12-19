@@ -7,6 +7,23 @@ using style::Module;
 
 namespace
 {
+    /** Edge of a field in a card, as on the sliders. */
+    void drawFieldEdge (juce::Graphics& g, juce::Rectangle<float> r, bool over)
+    {
+        g.setColour (juce::Colours::white.withAlpha (over ? 0.17f : 0.1f));
+        g.drawRoundedRectangle (r.reduced (0.35f), 7.25f, 0.7f);
+    }
+
+    /** A dark pill lit in warm white: what can be pressed, or is chosen. */
+    void drawWarmPill (juce::Graphics& g, juce::Rectangle<float> r, float radius, float strength)
+    {
+        const auto c = style::controlColour();
+        g.setColour (c.interpolatedWith (juce::Colour (0xff17161a), 0.66f).withMultipliedAlpha (strength));
+        g.fillRoundedRectangle (r, radius);
+        g.setColour (c.withAlpha (0.7f * strength));
+        g.drawRoundedRectangle (r.reduced (0.35f), radius - 0.35f, 0.7f);
+    }
+
     //==============================================================================
     struct TuneDetail : ModuleDetail
     {
@@ -49,25 +66,28 @@ namespace
             const bool busy = shape.isAnalysing(), known = shape.hasMeasured(), over = isMouseOver();
             style::paintLabel (g, "Your voice", getLocalBounds().toFloat().withHeight ((float) FillSlider::labelHeight - 2.0f).withTrimmedLeft (1.0f), juce::Justification::centredLeft, over);
             const auto r = bar();
-            g.setColour (busy || known ? juce::Colours::black.withAlpha (0.46f) : style::controlColour().withAlpha (over ? 0.95f : 0.85f));
-            g.fillRoundedRectangle (r, 5.0f);
-            if (busy)
+            if (busy || known)
             {
-                g.saveState();
-                juce::Path clip;
-                clip.addRoundedRectangle (r, 5.0f);
-                g.reduceClipRegion (clip);
-                g.setColour (style::moduleColour (Module::shape).withAlpha (0.35f));
-                g.fillRect (r.withWidth (r.getWidth() * shape.progress()));
-                g.restoreState();
+                g.setColour (juce::Colour (0xff0a090c).withAlpha (0.55f));
+                g.fillRoundedRectangle (r, 7.6f);
+                if (busy)
+                {
+                    const auto purple = style::moduleColour (Module::shape);
+                    const juce::Graphics::ScopedSaveState state (g);
+                    juce::Path clip;
+                    clip.addRoundedRectangle (r, 7.6f);
+                    g.reduceClipRegion (clip);
+                    const auto done = r.withWidth (r.getWidth() * shape.progress());
+                    g.setColour (purple.withAlpha (0.2f));
+                    g.fillRect (done);
+                    g.setColour (purple);
+                    g.fillRect (done.withTop (r.getBottom() - 1.9f));
+                }
+                drawFieldEdge (g, r, over);
             }
-            if (over && (busy || known))
-            {
-                g.setColour (juce::Colours::white.withAlpha (0.11f));
-                g.drawRoundedRectangle (r.reduced (0.5f), 4.5f, 1.0f);
-            }
-            g.setFont (st::fonts::semibold (12.0f));
-            g.setColour (busy || known ? t.text : t.bg0);
+            else drawWarmPill (g, r, 7.6f, over ? 1.0f : 0.85f);
+            g.setFont (st::fonts::semibold (12.5f));
+            g.setColour (t.text);
             const auto text = busy ? "Listening  " + juce::String (juce::roundToInt (shape.progress() * 100.0f)) + "%" : juce::String (known ? "Analyzed" : "Analyze");
             if (busy || known) g.drawText (text, r.withTrimmedLeft (9.0f), juce::Justification::centredLeft, false);
             else g.drawText (text, r, juce::Justification::centred, false);
@@ -163,13 +183,9 @@ namespace
                 {
                     const auto r = juce::Rectangle<float> (17.0f, 17.0f).withCentre ({ w * ((float) b + 0.5f), (float) getHeight() * 0.5f });
                     const bool on = isOn (proc, ids::eq (b, "on")), sel = display.getSelectedBand() == b;
-                    if (sel)
-                    {
-                        g.setColour (style::controlColour().withAlpha (on ? 0.95f : 0.22f));
-                        g.fillEllipse (r);
-                    }
-                    g.setColour (sel && on ? t.bg0 : on ? t.text : t.textFaint.withAlpha (0.65f));
-                    g.setFont (st::fonts::bold (10.5f));
+                    if (sel) drawWarmPill (g, r.expanded (0.5f), 9.0f, on ? 1.0f : 0.45f);
+                    g.setColour (on ? (sel ? t.text : t.textDim) : t.textFaint.withAlpha (0.65f));
+                    g.setFont (st::fonts::semibold (11.2f));
                     g.drawText (juce::String (b + 1), r, juce::Justification::centred, false);
                 }
             }
@@ -188,6 +204,7 @@ namespace
         EqDetail (StVoxProcessor& p, SpectrumDisplay& d) : ModuleDetail (p, Module::eq, 2, 2), bands (p, d), display (d)
         {
             bands.setBounds (-4, titleRow, 176, 20);
+            bands.setBufferedToImage (true);
             addAndMakeVisible (bands);
             slider (ids::eqOutput, "Output", "Output level of the EQ", 1, 1);
             build (d.getSelectedBand());
@@ -200,6 +217,7 @@ namespace
             {
                 s = std::make_unique<FillSlider> (proc, ids::eq (b, id), name, tip);
                 s->setBounds (cell (col, row));
+                s->setBufferedToImage (true);
                 addAndMakeVisible (*s);
             };
             make (freq, "freq", "Frequency", eqband::name (b) + ": frequency", 0, 0);
@@ -207,6 +225,7 @@ namespace
             {
                 slope = std::make_unique<ChoiceBox> (proc, ids::eq (b, "slope"), "Slope", "How steep the cut is, per octave");
                 slope->setBounds (cell (0, 1));
+                slope->setBufferedToImage (true);
                 addAndMakeVisible (*slope);
             }
             else
@@ -355,10 +374,15 @@ ModuleCard::ModuleCard (StVoxProcessor& p, Module m, SpectrumDisplay* eq)
         case Module::count:
         default: break;
     }
+    // what stands still is drawn once
+    face.setInterceptsMouseClicks (false, false);
+    for (auto* c : std::initializer_list<juce::Component*> { &face, &mini, &power, &more }) c->setBufferedToImage (true);
+    addAndMakeVisible (face);
     addAndMakeVisible (mini);
     for (auto& h : list)
     {
         heroes.push_back (std::make_unique<FillSlider> (p, h.id, h.label, h.tip));
+        heroes.back()->setBufferedToImage (true);
         addChildComponent (*heroes.back());
     }
     heroes.front()->setVisible (true);
@@ -400,12 +424,13 @@ float ModuleCard::wantedWidth() const noexcept
 
 void ModuleCard::setOpenness (float o)
 {
+    const bool same = juce::exactlyEqual (o, openness);
     openness = o;
     const float a = smoothstep ((o - 0.3f) / 0.6f);
     clip.setVisible (a > 0.01f);
     detail->setAlpha (a * (lit ? 1.0f : 0.5f));
     more.setAlpha (a);
-    repaint();
+    if (! same) face.repaint();
 }
 
 bool ModuleCard::tick (double dt, bool onScreen)
@@ -425,6 +450,7 @@ bool ModuleCard::tick (double dt, bool onScreen)
         lit = on;
         for (auto& h : heroes) h->setAlpha (on ? 1.0f : 0.5f);
         setOpenness (openness);
+        face.repaint();
     }
     mini.tick (dt, lit);
     return moving;
@@ -432,6 +458,7 @@ bool ModuleCard::tick (double dt, bool onScreen)
 
 void ModuleCard::resized()
 {
+    face.setBounds (getLocalBounds());
     const auto r = getBox().toNearestInt();
     power.setBounds (r.getX() + closedWidth - inset - 29, r.getY() + 8, 31, 20);
     mini.setBounds (r.getX() + inset, r.getY() + 34, closedWidth - 2 * inset, 84);
@@ -447,17 +474,17 @@ void ModuleCard::MoreButton::paint (juce::Graphics& g)
     auto r = getLocalBounds().toFloat();
     const auto colour = isMouseOver() ? t.text : t.textFaint.brighter (0.15f);
     st::icons::draw (g, open ? st::icons::Icon::chevronLeft : st::icons::Icon::chevronRight, r.removeFromRight (14.0f).withSizeKeepingCentre (9.0f, 9.0f), colour, 2.4f);
-    g.setFont (st::fonts::semibold (11.0f));
+    g.setFont (st::fonts::semibold (11.2f));
     g.setColour (colour);
     g.drawText (open ? "Less" : "More", r, juce::Justification::centredRight, false);
 }
 
-void ModuleCard::paint (juce::Graphics& g)
+void ModuleCard::paintFace (juce::Graphics& g) const
 {
     const auto& t = st::Theme::get();
     const auto r = getBox();
-    style::paintCard (g, r, 10.0f, style::controlColour(), juce::jmax (openness * 0.62f, lifted ? 0.8f : hover ? 0.16f : 0.0f));
-    g.setFont (st::fonts::semibold (13.0f));
+    style::paintCard (g, r, 13.8f, style::controlColour(), juce::jmax (openness, lifted ? 0.8f : hover ? 0.22f : 0.0f));
+    g.setFont (st::fonts::semibold (13.7f));
     g.setColour (lit ? (openness > 0.5f || hover ? t.text : t.text.withAlpha (0.88f)) : t.textFaint);
     g.drawText (style::moduleName (module), juce::Rectangle<float> (r.getX() + (float) inset + 1.0f, r.getY() + 8.0f, (float) closedWidth - 50.0f, 20.0f), juce::Justification::centredLeft, false);
     if (module != Module::tune && (hover || lifted))
@@ -500,11 +527,11 @@ void ModuleCard::mouseUp (const juce::MouseEvent& e)
     else if (getBox().contains (e.getEventRelativeTo (this).position) && onSelect) onSelect();
 }
 
-void ModuleCard::mouseEnter (const juce::MouseEvent&) { if (! hover) { hover = true; repaint(); } }
+void ModuleCard::mouseEnter (const juce::MouseEvent&) { if (! hover) { hover = true; face.repaint(); } }
 void ModuleCard::mouseExit (const juce::MouseEvent&)
 {
     const bool still = isMouseOver (true);
-    if (hover && ! still) { hover = false; repaint(); }
+    if (hover && ! still) { hover = false; face.repaint(); }
 }
 
 //==============================================================================
@@ -718,7 +745,7 @@ void CardRow::paintOverChildren (juce::Graphics& g)
     auto edge = [&] (bool left, float amount)
     {
         if (amount <= 0.01f) return;
-        constexpr float w = 34.0f;
+        constexpr float w = 20.0f;
         const float x = left ? 0.0f : (float) getWidth() - w;
         g.setGradientFill (juce::ColourGradient (t.bg0.withAlpha (0.85f * amount), left ? 0.0f : (float) getWidth(), 0.0f, t.bg0.withAlpha (0.0f), left ? w : x, 0.0f, false));
         g.fillRect (x, 0.0f, w, (float) getHeight() - 9.0f);
@@ -726,10 +753,10 @@ void CardRow::paintOverChildren (juce::Graphics& g)
     edge (true, juce::jlimit (0.0f, 1.0f, now / 20.0f));
     edge (false, juce::jlimit (0.0f, 1.0f, (limit() - now) / 20.0f));
     if (limit() <= 0.0f) return;
-    g.setColour (juce::Colours::white.withAlpha (0.05f));
-    g.fillRoundedRectangle (barTrack(), 1.5f);
-    g.setColour (juce::Colours::white.withAlpha (dragging ? 0.42f : barHover ? 0.34f : 0.22f));
-    g.fillRoundedRectangle (barThumb(), 1.5f);
+    g.setColour (juce::Colours::white.withAlpha (0.06f));
+    g.fillRoundedRectangle (barTrack(), 1.4f);
+    g.setColour (juce::Colours::white.withAlpha (dragging ? 0.5f : barHover ? 0.4f : 0.28f));
+    g.fillRoundedRectangle (barThumb(), 1.4f);
 }
 
 void CardRow::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
@@ -821,22 +848,6 @@ void CorrectionView::resized()
         d->setBounds (screen);
         d->setFloor ((float) screen.getHeight() - 10.0f);
     }
-}
-
-void CorrectionView::paint (juce::Graphics& g)
-{
-    // the screen: darker than the desk it is set in
-    const auto r = screen.toFloat();
-    g.setColour (st::Theme::get().bg0);
-    g.fillRect (r);
-}
-
-void CorrectionView::paintOverChildren (juce::Graphics& g)
-{
-    const auto r = screen.toFloat();
-    g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.5f), 0.0f, r.getY(), juce::Colours::transparentBlack, 0.0f, r.getY() + 12.0f, false));
-    g.fillRect (r.withHeight (12.0f));
-    st::paint::fadedLine (g, { 10.0f, r.getBottom() - 0.5f }, { r.getRight() - 10.0f, r.getBottom() - 0.5f }, juce::Colours::white.withAlpha (0.13f), 1.0f, 0.2f);
 }
 
 } // namespace stvox

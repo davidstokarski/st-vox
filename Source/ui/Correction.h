@@ -34,6 +34,7 @@ protected:
         auto& ref = *c;
         owned.push_back (std::move (c));
         ref.setBounds (r);
+        ref.setBufferedToImage (true);              // drawn again only when it changes, not with the picture beside it
         addAndMakeVisible (ref);
         return ref;
     }
@@ -68,11 +69,10 @@ public:
     /** The width it is on its way to. */
     float wantedWidth() const noexcept;
     void setOpenness (float);
-    void setLifted (bool b) { lifted = b; repaint(); }
+    void setLifted (bool b) { lifted = b; face.repaint(); }
     /** Returns true while its width is changing. */
     bool tick (double dt, bool onScreen);
 
-    void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -82,6 +82,14 @@ public:
     bool hitTest (int x, int y) override { return getBox().contains ((float) x, (float) y); }
 
 private:
+    /** The glass of the card with its name, kept as an image. */
+    struct Face : juce::Component
+    {
+        explicit Face (const ModuleCard& c) : card (c) {}
+        void paint (juce::Graphics& g) override { card.paintFace (g); }
+        const ModuleCard& card;
+    } face { *this };
+
     /** "More" and "Less" in the corner of an open card. */
     struct MoreButton : juce::Component, juce::SettableTooltipClient
     {
@@ -117,6 +125,7 @@ private:
     float openness = 0.0f;
     bool hover = false, lit = true, lifted = false, pressed = false;
 
+    void paintFace (juce::Graphics&) const;
     juce::Rectangle<float> getBox() const { return getLocalBounds().toFloat().reduced ((float) pad); }
     bool isBackground (const juce::MouseEvent& e) const { return e.eventComponent == this || e.eventComponent == &clip || e.eventComponent == detail.get(); }
     juce::Identifier moreKey() const { return juce::Identifier ("more_" + juce::String ((int) module)); }
@@ -188,8 +197,6 @@ public:
     style::Module getSelected() const noexcept { return selected; }
     SpectrumDisplay& getEqDisplay() noexcept { return eq; }
 
-    void paint (juce::Graphics&) override;
-    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
 private:
