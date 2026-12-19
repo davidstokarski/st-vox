@@ -3,6 +3,8 @@
 Saved by the **released** ST Vox 0.1.0 binaries (arm64, installed 18 December 2026, 229 parameters, the code of commit `f6b2d67`),
 hosted as VST3 and as both Audio Units (effect and MIDI-controlled effect). Never regenerate them with new code: they stand for the
 sessions people already have. `../StateCompat.cpp` loads them (`StVoxPluginTests --state-compat`, also part of the normal run).
+The redesign has since been installed over them; the untouched bundles are kept in `dist/installed-before-redesign-2026-12-19` of the
+main checkout (not in git; SHA-256 of the AU's binary `6cfdf001...`, of the VST3's `7efbb1b9...`).
 
 An earlier build of 16 December also calls itself 0.1.0 (the universal one first put into `dist/ST Vox 0.1.0`). It has 217 parameters: 7 that
 were dropped before the release (`tune_retune`, `shape_output`, `opto_gain`, `fet_time`, `multi_time`, `dly_duck_on`, `rev_duck_on`)
@@ -52,8 +54,8 @@ If a new compiler breaks "identical" in *every* render, `default` included, by v
 compiler: if it differs in the same way, the sound engine hasn't changed.
 
 The side-by-side part (the same sessions and random settings in the released AUs and in this build, new sessions opened by the old
-version) needs the released `ST Vox.component`: in `$STVOX_RELEASED_AU`, in any folder of `dist/` in the checkout or above it, or still
-installed. It is recognised by its binary (not the earlier build's) and the part is skipped when there is none.
+version) needs the released `ST Vox.component`: in `$STVOX_RELEASED_AU`, in any folder of `dist/` in the checkout or above it (that is
+where the kept copy is), or installed. It is recognised by its binary (not the earlier build's) and the part is skipped when there is none.
 
 ## What the test needs from the window
 
