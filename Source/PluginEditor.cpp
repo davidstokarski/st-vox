@@ -8,6 +8,7 @@ StVoxEditor::StVoxEditor (StVoxProcessor& p)
     : EditorBase (p, designWidth, designHeight), proc (p), utility (p), correction (p), harmonies (p), effects (p), footer (p), presetName (p, header)
 {
     header.setProductName ("Vox");
+    header.setLogoColour (st::Theme::get().silkMark);
     header.setMultiViewCallback ([this] { openMultiView(); });
     header.extendSettingsMenu = [this] (juce::PopupMenu& m)
     {
