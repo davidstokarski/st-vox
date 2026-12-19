@@ -36,6 +36,7 @@ protected:
     /** Pixels for the whole range, along x and y (0 = that axis does nothing). */
     virtual juce::Point<float> travel() const = 0;
     virtual juce::Rectangle<int> entryArea() const = 0;
+    virtual juce::Justification entryJustification() const { return juce::Justification::centredLeft; }
     juce::String valueText() const;
     /** Position of the value 0 of a bipolar range, 0 otherwise. */
     float origin() const { return bipolar ? param.convertTo0to1 (0.0f) : 0.0f; }
@@ -80,6 +81,7 @@ public:
 private:
     juce::Point<float> travel() const override { return { 170.0f, 170.0f }; }
     juce::Rectangle<int> entryArea() const override { return getLocalBounds().removeFromRight (64); }
+    juce::Justification entryJustification() const override { return juce::Justification::centredRight; }
 };
 
 //==============================================================================

@@ -256,7 +256,7 @@ void ReferencePitch::paint (juce::Graphics& g)
     const auto& t = st::Theme::get();
     g.setFont (st::fonts::semibold (12.5f));
     g.setColour (isMouseOver() || isMouseButtonDown() ? t.text : t.silkInk);
-    g.drawText (param.getCurrentValueAsText(), getLocalBounds(), juce::Justification::centredRight, false);
+    g.drawText (param.getCurrentValueAsText(), getLocalBounds().withTrimmedRight (6), juce::Justification::centredRight, false);
 }
 
 //==============================================================================
@@ -394,7 +394,7 @@ void UtilityBar::resized()
     auto row = r.withY (31).withHeight (25);
     scale.setBounds (row.withY (60));
     root.setBounds (row.removeFromLeft (46));
-    reference.setBounds (row.withTrimmedLeft (4).withTrimmedRight (1));
+    reference.setBounds (row.withTrimmedLeft (2).withWidth (row.getWidth() + 3));      // room for the text field
     x += keyW + gap; split (x); x += gap;
     r = place (4, "Limiter", x, limW);
     limiterOn.setBounds (x + limW - 30, top - 2, 30, 18);
