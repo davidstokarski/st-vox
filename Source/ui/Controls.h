@@ -4,8 +4,8 @@
 namespace stvox
 {
 
-/** Base of the module controls: the family's gestures (shift = fine, double-click or alt-click resets, cmd-click types a
-    value, wheel nudges, right-click menu) and an optional second parameter that follows along (the other voice of a pair). */
+/** Base of the module controls: the family's gestures (shift = fine, double-click types a value, cmd-click
+    (ctrl on Windows) or alt-click resets, wheel nudges, right-click menu) and an optional second parameter that follows along (the other voice of a pair). */
 class DragControl : public st::ParameterControl
 {
 public:

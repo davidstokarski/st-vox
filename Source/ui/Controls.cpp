@@ -52,8 +52,7 @@ void DragControl::end()
 void DragControl::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
-    if (e.mods.isAltDown()) { begin(); set (param.getDefaultValue()); end(); return; }
-    if (e.mods.isCommandDown()) { showEntry(); return; }
+    if (e.mods.isAltDown() || e.mods.isCommandDown()) { begin(); set (param.getDefaultValue()); end(); return; }
     last = e.position;
     position = normValue;
     dragging = true;
@@ -89,10 +88,8 @@ void DragControl::mouseUp (const juce::MouseEvent&)
 
 void DragControl::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (e.mods.isAltDown() || e.mods.isCommandDown()) return;
-    begin();
-    set (param.getDefaultValue());
-    end();
+    if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
+    showEntry();
 }
 
 void DragControl::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)

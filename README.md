@@ -83,7 +83,7 @@ interval, octave, level, pan and formant. **Edit** switches between both voices 
   sets every other ST Vox in the session the same way. One click puts the whole song into Tracking and back.
 - **Locks**: presets leave everything with a closed lock alone. Input, voice, monitoring and key are locked at first.
   The padlocks appear while the mouse is over the bar.
-- Controls: Shift for fine, double-click or Option-click to reset, Command-click to type a value, right-click for more.
+- Controls: Shift for fine, double-click to type a value, Command-click (Ctrl-click on Windows) or Option-click to reset, right-click for more.
 - CPU at 48 kHz on an Apple Silicon Mac: 0.2 % of a core for Init, about 4.5 % with everything on.
 
 ## Build
