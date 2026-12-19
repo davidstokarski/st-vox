@@ -29,10 +29,105 @@ namespace
         const bool numbered = notes == 7 && p.getScale() != Scale::custom;
         return (total > 0 ? "+" : "-") + juce::String (std::abs (total) + (numbered ? 1 : 0));
     }
+
+    constexpr float headRadius = 15.8f, leadRadius = 27.5f;
+    constexpr float glowTop = 260.0f, glowReach = 18.0f;      // a string's light: above and below the floor
+    constexpr float arcFrom = -140.0f, arcSweep = 280.0f;
+    juce::Colour lit (juce::Colour c, float k) { return c.interpolatedWith (juce::Colours::white, k); }
+
+    /** The light of a line `width` wide that ends on the floor, blurred by `sigma`: twice the design size. */
+    juce::Image makeGlow (juce::Colour colour, float width, float sigma, bool roundEnd)
+    {
+        constexpr float scale = 2.0f;
+        const float w = width * 0.5f, half = w + 3.0f * sigma, soft = 1.0f / (sigma * juce::MathConstants<float>::sqrt2);
+        juce::Image img (juce::Image::ARGB, juce::roundToInt (2.0f * half * scale), juce::roundToInt ((glowTop + glowReach) * scale), true);
+        juce::Image::BitmapData data (img, juce::Image::BitmapData::writeOnly);
+        auto across = [&] (float d) { return 0.5f * (std::erf ((d + w) * soft) - std::erf ((d - w) * soft)); };
+        for (int y = 0; y < img.getHeight(); ++y)
+        {
+            const float below = ((float) y + 0.5f) / scale - glowTop;
+            const float out = smoothstep ((glowReach - below) / 7.0f);       // gone before the stage ends
+            for (int x = 0; x < img.getWidth(); ++x)
+            {
+                const float side = ((float) x + 0.5f) / scale - half;
+                const float v = roundEnd ? across (std::hypot (side, juce::jmax (0.0f, below))) : across (side) * 0.5f * std::erfc (below * soft);
+                data.setPixelColour (x, y, colour.withAlpha (v * out));
+            }
+        }
+        return img;
+    }
+
+    /** A dark round head with a thin outline and an arc that goes as far as `value`. */
+    void paintHead (juce::Graphics& g, juce::Point<float> c, float radius, float value, juce::Colour colour, float arcWidth, float alpha, float over)
+    {
+        const auto& t = st::Theme::get();
+        const auto disc = juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (c);
+        juce::Path face;
+        face.addEllipse (disc);
+        style::fillFace (g, face, disc, 0.06f * over);
+        g.setColour (t.silkOutline.interpolatedWith (t.text, 0.45f * over).withAlpha (0.8f * alpha));
+        g.drawEllipse (disc, 0.85f);
+        if (value < 0.004f) return;
+        juce::Path arc;
+        arc.addCentredArc (c.x, c.y, radius, radius, 0.0f, juce::degreesToRadians (arcFrom), juce::degreesToRadians (arcFrom + arcSweep * value), true);
+        g.setColour (colour.withAlpha (alpha));
+        g.strokePath (arc, juce::PathStrokeType (arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    /** Nested threads from the floor to the head. `swing` gives the middle one's way sideways at 0..1 along the string, for a
+        thread that follows so many seconds later; `spread` is how far the others stand from it. */
+    template <typename Swing>
+    void paintString (juce::Graphics& g, juce::Point<float> foot, float length, int pairs, float spread, juce::Colour colour, float width, float alpha, Swing&& swing)
+    {
+        constexpr int steps = 24;
+        auto trace = [&] (juce::Path& p, float k)
+        {
+            p.startNewSubPath (foot);
+            for (int i = 1; i <= steps; ++i)
+            {
+                const float f = (float) i / (float) steps;
+                p.lineTo (foot.x + swing (f, std::abs (k) * 0.011f) + k * spread * std::cos (2.2f * f) * std::sin (juce::MathConstants<float>::pi * f), foot.y - length * f);
+            }
+        };
+        for (int k = pairs; k >= 0; --k)
+        {
+            juce::Path p;
+            trace (p, (float) k);
+            if (k > 0) trace (p, (float) -k);
+            g.setColour (k > 0 ? colour.withAlpha ((0.42f - 0.07f * (float) k) * alpha) : lit (colour, 0.15f).withAlpha (0.95f * alpha));
+            g.strokePath (p, juce::PathStrokeType (k > 0 ? 0.76f : width, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+        }
+    }
 }
 
 //==============================================================================
-HarmonyStage::HarmonyStage (StVoxProcessor& p) : proc (p) {}
+void HarmonyStage::paintFloor (juce::Graphics& g, juce::Rectangle<float> all)
+{
+    const auto r = fieldOf (all);
+    const juce::Point<float> foot (all.getCentreX(), groundOf (all));
+    paintDisplay (g, all);
+    // rings around the lead: 25 % and 50 % of pan, two more further out
+    g.setColour (juce::Colours::white.withAlpha (0.07f));
+    for (float ring : { 0.125f, 0.25f, 0.4385f, 0.6225f })
+    {
+        const float radius = ring * r.getWidth();
+        juce::Path p;
+        p.addCentredArc (foot.x, foot.y, radius, radius, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
+        g.strokePath (p, juce::PathStrokeType (0.75f));
+    }
+    st::paint::fadedLine (g, { 22.0f, foot.y }, { all.getRight() - 22.0f, foot.y }, juce::Colours::white.withAlpha (0.2f), 0.85f, 0.08f);
+    g.setFont (st::fonts::medium (11.6f));
+    g.setColour (st::Theme::get().textFaint);
+    g.drawText ("L", juce::Rectangle<float> (20.0f, 14.0f).withCentre ({ r.getX() - 34.5f, foot.y - 10.8f }), juce::Justification::centred, false);
+    g.drawText ("R", juce::Rectangle<float> (20.0f, 14.0f).withCentre ({ r.getRight() + 34.0f, foot.y - 10.8f }), juce::Justification::centred, false);
+}
+
+//==============================================================================
+HarmonyStage::HarmonyStage (StVoxProcessor& p) : proc (p)
+{
+    for (int i = 0; i < limits::numPairs; ++i) glows[(size_t) i] = makeGlow (style::pairColour (i), 6.2f, 4.1f, false);
+    glows.back() = makeGlow (style::leadColour(), 31.6f, 4.1f, true);
+}
 
 juce::Point<float> HarmonyStage::positionOf (int v) const
 {
@@ -51,227 +146,257 @@ int HarmonyStage::itemAt (juce::Point<float> p) const
 {
     int best = -1;
     float nearest = 24.0f;
-    if (const float d = leadShown.getDistanceFrom (p); d < 30.0f) { best = lead; nearest = d; }
+    if (const float d = main.look.at.getDistanceFrom (p); d < 30.0f) { best = lead; nearest = d; }
     for (int v = 0; v < limits::numVoices; ++v)
     {
-        const float d = shown[(size_t) v].getDistanceFrom (p) + (isOn (proc, ids::voice (v, "on")) ? 0.0f : 6.0f);
+        const float d = voices[(size_t) v].look.at.getDistanceFrom (p) + (isOn (proc, ids::voice (v, "on")) ? 0.0f : 6.0f);
         if (d < nearest) { nearest = d; best = v; }
     }
     return best;
+}
+
+bool HarmonyStage::Item::update (double dt, bool jump, juce::Point<float> at, float arc, const juce::String& text)
+{
+    const auto before = look;
+    auto ease = [&] (st::Animated& a, float speed) { if (jump) a.snap (a.target); else a.tick (dt, speed); return a.current; };
+    look.at = at;
+    look.arc = arc;
+    look.text = text;
+    look.level = ease (level, 30.0f);
+    look.on = ease (on, 14.0f);
+    look.chosen = ease (chosen, 16.0f);
+    look.over = ease (over, 20.0f);
+    look.alpha = ease (alpha, 14.0f);
+    if (look.level < 0.002f) look.level = 0.0f;
+    return look.level > 0.0f || ! (look == before);          // a string that sounds swings
+}
+
+juce::Rectangle<int> HarmonyStage::strip (const Look& l, bool isLead) const
+{
+    const float r = isLead ? leadRadius + 4.0f : headRadius + 8.0f;
+    return juce::Rectangle<float>::leftTopRightBottom (l.at.x - r, l.at.y - r, l.at.x + r, (float) getHeight()).getSmallestIntegerContainer();
+}
+
+void HarmonyStage::show (Tag& tag, const juce::String& text, juce::Rectangle<float> box, double dt)
+{
+    const auto old = tag.box;
+    const float alpha = tag.alpha.current;
+    const bool other = text.isNotEmpty() && (text != tag.text || box != tag.box);
+    if (other) { tag.text = text; tag.box = box; }
+    tag.alpha.setTarget (text.isEmpty() ? 0.0f : 1.0f);
+    tag.alpha.tick (dt, 22.0f);
+    if (! other && juce::exactlyEqual (alpha, tag.alpha.current)) return;
+    repaint (old.expanded (2.0f).getSmallestIntegerContainer());
+    repaint (tag.box.expanded (2.0f).getSmallestIntegerContainer());
 }
 
 void HarmonyStage::tick (double dt)
 {
     auto& engine = proc.getEngine();
     time += dt;
-    leadLevel.update (juce::Decibels::gainToDecibels (engine.leadPeak.read(), -100.0f), dt);
-    const float k = placed ? 1.0f - std::exp (-24.0f * (float) dt) : 1.0f;
+    const bool jump = ! placed, midi = isOn (proc, ids::midiOn);
+    const float k = placed ? 1.0f - std::exp (-24.0f * (float) dt) : 1.0f, life = isOn (proc, ids::harmoniesOn) ? 1.0f : 0.35f;
+    const int solo = engine.soloVoices.load();
+    auto glide = [k] (juce::Point<float> from, juce::Point<float> to) { const auto d = to - from; return std::abs (d.x) + std::abs (d.y) < 0.05f ? to : from + d * k; };
+    auto draw = [&] (Item& x, bool isLead, juce::Point<float> to, float arc, const juce::String& text)
+    {
+        const auto before = strip (x.look, isLead);
+        if (! x.update (dt, jump, glide (x.look.at, to), arc, text)) return;
+        repaint (before);
+        repaint (strip (x.look, isLead));
+    };
+
     for (int v = 0; v < limits::numVoices; ++v)
     {
-        levels[(size_t) v].update (juce::Decibels::gainToDecibels (engine.harmonizer.meterLevel[(size_t) v].load(), -100.0f), dt);
-        shown[(size_t) v] += (positionOf (v) - shown[(size_t) v]) * k;
-        if (const float n = engine.harmonizer.meterNote[(size_t) v].load(); n > 1.0f) noteShown[(size_t) v] = n;
+        auto& x = voices[(size_t) v];
+        const bool on = isOn (proc, ids::voice (v, "on")), silenced = solo != 0 && (solo & (1 << v)) == 0;
+        x.meter.update (juce::Decibels::gainToDecibels (engine.harmonizer.meterLevel[(size_t) v].load(), -100.0f), dt);
+        if (const float n = engine.harmonizer.meterNote[(size_t) v].load(); n > 1.0f) x.note = n;
+        x.level.setTarget (on ? x.meter.norm (-50.0f, -4.0f) * life : 0.0f);
+        x.on.setTarget (on ? 1.0f : 0.0f);
+        x.chosen.setTarget (v == selected || (linked (v) && (v ^ 1) == selected) ? 1.0f : 0.0f);
+        x.over.setTarget (hover == v || dragged == v || (hover >= 0 && hover < lead && (hover ^ 1) == v && linked (v)) ? 1.0f : 0.0f);
+        x.alpha.setTarget (life * (silenced ? 0.35f : 1.0f));
+        draw (x, false, positionOf (v), proc.param (ids::voice (v, "level")).getValue(),
+              ! midi ? headText (proc, v) : x.meter.db > -60.0f ? noteName (juce::roundToInt (x.note)) : juce::String());
     }
-    leadShown += (leadPosition() - leadShown) * k;
+    const bool muted = isOn (proc, ids::mainMute);
+    main.meter.update (juce::Decibels::gainToDecibels (engine.leadPeak.read(), -100.0f), dt);
+    main.level.setTarget (muted ? 0.0f : main.meter.norm (-50.0f, -4.0f));
+    main.on.setTarget (muted ? 0.0f : 1.0f);
+    main.over.setTarget (hover == lead || dragged == lead ? 1.0f : 0.0f);
+    main.alpha.setTarget (1.0f);
+    draw (main, true, leadPosition(), proc.param (ids::mainLevel).getValue(), muted ? "Mute" : "Lead");
     placed = true;
-    repaint();
-}
 
-void HarmonyStage::paintStage (juce::Graphics& g) const
-{
-    const auto& t = st::Theme::get();
-    const juce::Point<float> foot ((float) getWidth() * 0.5f, ground());
-    g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.055f), foot.x, foot.y, juce::Colours::white.withAlpha (0.0f), foot.x + 420.0f, foot.y, true));
-    g.fillRect (getLocalBounds());
-    // rings around the lead, one every 25 % of pan
-    const float step = field().getWidth() / 8.0f;
-    for (int i = 1; i <= 6; ++i)
+    // what a voice is, while the pointer is on it
+    const int item = dragged >= 0 ? dragged : hover;
+    if (item >= 0)
     {
-        const float radius = step * (float) i;
-        juce::Path ring;
-        ring.addCentredArc (foot.x, foot.y, radius, radius, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
-        juce::ColourGradient fade (juce::Colours::white.withAlpha (0.03f), foot.x - radius, 0.0f, juce::Colours::white.withAlpha (0.03f), foot.x + radius, 0.0f, false);
-        fade.addColour (0.5, juce::Colours::white.withAlpha (0.17f - 0.018f * (float) i));
-        g.setGradientFill (fade);
-        g.strokePath (ring, juce::PathStrokeType (1.0f));
+        const auto text = hintText (item);
+        const auto c = item == lead ? main.look.at : voices[(size_t) item].look.at;
+        const float w = st::fonts::stringWidth (st::fonts::semibold (12.0f), text) + 22.0f;
+        show (hint, text, juce::Rectangle<float> (w, 21.0f).withCentre ({ juce::jlimit (w * 0.5f + 8.0f, (float) getWidth() - w * 0.5f - 8.0f, c.x), c.y - (item == lead ? 41.0f : 33.0f) }), dt);
     }
-    st::paint::fadedLine (g, { 30.0f, foot.y }, { (float) getWidth() - 30.0f, foot.y }, juce::Colours::white.withAlpha (0.2f), 1.0f, 0.3f);
-    g.setFont (st::fonts::semibold (11.0f));
-    g.setColour (t.textFaint);
-    const auto r = field();
-    g.drawText ("L", juce::Rectangle<float> (20.0f, 14.0f).withCentre ({ r.getX() - 34.0f, foot.y - 12.0f }), juce::Justification::centred, false);
-    g.drawText ("R", juce::Rectangle<float> (20.0f, 14.0f).withCentre ({ r.getRight() + 34.0f, foot.y - 12.0f }), juce::Justification::centred, false);
+    else show (hint, {}, {}, dt);
+    const auto note = messageText();
+    show (message, note, juce::Rectangle<float> (st::fonts::stringWidth (st::fonts::medium (12.9f), note) + 28.0f, 24.0f).withCentre ({ (float) getWidth() * 0.5f, 60.0f }), dt);
 }
 
-void HarmonyStage::paintVoice (juce::Graphics& g, int v, float life, bool midi) const
+juce::String HarmonyStage::hintText (int item) const
+{
+    if (item == lead) return "Lead   " + proc.param (ids::mainLevel).getCurrentValueAsText();
+    if (! isOn (proc, ids::voice (item, "on"))) return "Click to add voice " + voiceName (item);
+    return (isOn (proc, ids::midiOn) ? juce::String() : partText (proc, item) + "   ")
+         + proc.param (ids::voice (item, "level")).getCurrentValueAsText() + "   " + proc.param (ids::voice (item, "pan")).getCurrentValueAsText();
+}
+
+juce::String HarmonyStage::messageText() const
+{
+    if (! isOn (proc, ids::harmoniesOn)) return "Harmonies are off";
+    bool any = false;
+    for (int v = 0; v < limits::numVoices; ++v) any = any || isOn (proc, ids::voice (v, "on"));
+    if (! any) return "Pick a voicing, or click a voice to add it";
+    const bool midi = isOn (proc, ids::midiOn);
+    const auto& held = proc.getEngine().harmonizer.midiNote;
+    if (midi && std::all_of (held.begin(), held.end(), [] (auto& n) { return n.load() < 0; })) return "Hold notes on a keyboard and the voices sing them";
+    if (! midi && proc.getScale() == Scale::chromatic)
+        for (int v = 0; v < limits::numVoices; ++v)
+            if (isOn (proc, ids::voice (v, "on")) && choice (proc, ids::voice (v, "interval")) % 12 != 0)
+                return "Choose the song's key above and the voices follow its scale";
+    return {};
+}
+
+void HarmonyStage::paintGlow (juce::Graphics& g, int which, juce::Point<float> head, float alpha) const
+{
+    const auto& img = glows[(size_t) which];
+    const float w = (float) img.getWidth() * 0.5f, h = (float) img.getHeight() * 0.5f;
+    g.saveState();
+    g.reduceClipRegion (juce::Rectangle<float>::leftTopRightBottom (head.x - w, head.y, head.x + w, (float) getHeight()).getSmallestIntegerContainer());      // its top is behind the head
+    g.setOpacity (juce::jlimit (0.0f, 1.0f, alpha));
+    g.drawImage (img, { head.x - w * 0.5f, ground() - glowTop, w, h });
+    g.restoreState();
+}
+
+void HarmonyStage::paintVoice (juce::Graphics& g, int v) const
 {
     const auto& t = st::Theme::get();
-    const bool on = isOn (proc, ids::voice (v, "on"));
-    const bool chosen = v == selected || (linked (v) && (v ^ 1) == selected);
-    const bool over = hover == v || dragged == v || (hover >= 0 && hover < lead && (hover ^ 1) == v && linked (v));
-    const int solo = proc.getEngine().soloVoices.load();
-    const bool silenced = solo != 0 && (solo & (1 << v)) == 0;
+    const auto& l = voices[(size_t) v].look;
     const auto colour = style::pairColour (v / 2);
-    const float alpha = life * (silenced ? 0.35f : 1.0f);
-    const auto c = shown[(size_t) v];
-    const float bottom = ground();
-    const float level = on ? levels[(size_t) v].norm (-50.0f, -4.0f) * life : 0.0f;
+    const auto c = l.at;
+    const float bottom = ground(), off = 1.0f - l.on, alpha = l.alpha * l.on;
 
-    if (chosen)
+    if (l.chosen > 0.0f)
     {
         juce::Path mark;
-        mark.addTriangle (c.x - 4.5f, bottom + 11.0f, c.x + 4.5f, bottom + 11.0f, c.x, bottom + 4.0f);
-        g.setColour (colour.withAlpha (on ? 1.0f : 0.55f));
+        mark.addTriangle (c.x - 4.1f, bottom + 11.7f, c.x + 4.1f, bottom + 11.7f, c.x, bottom + 5.5f);
+        g.setColour (colour.withAlpha (l.chosen * (0.55f + 0.45f * l.on)));
         g.fillPath (mark);
     }
-    if (! on)
+    if (off > 0.0f)
     {
-        st::paint::fadedLine (g, { c.x, bottom }, { c.x, c.y + 8.0f }, colour.withAlpha ((over ? 0.4f : 0.16f) * life), 1.0f, 0.2f);
+        // a place for a voice: a small ring on a faint line, a plus under the pointer
+        st::paint::fadedLine (g, { c.x, bottom }, { c.x, c.y + 8.0f }, colour.withAlpha ((0.16f + 0.24f * l.over) * l.alpha * off), 0.85f, 0.2f);
         const auto dot = juce::Rectangle<float> (16.0f, 16.0f).withCentre (c);
-        g.setColour (t.bg0);
+        g.setColour (t.silkFace.withAlpha (off));
         g.fillEllipse (dot);
-        g.setColour (colour.withAlpha ((over ? 0.9f : 0.42f) * life));
-        g.drawEllipse (dot.reduced (0.8f), 1.4f);
-        if (over) { g.drawLine ({ c.x - 3.5f, c.y, c.x + 3.5f, c.y }, 1.5f); g.drawLine ({ c.x, c.y - 3.5f, c.x, c.y + 3.5f }, 1.5f); }
-        return;
+        g.setColour (colour.withAlpha ((0.42f + 0.48f * l.over) * l.alpha * off));
+        g.drawEllipse (dot.reduced (0.8f), 1.2f);
+        if (l.over > 0.0f)
+        {
+            g.setColour (colour.withAlpha (0.9f * l.over * l.alpha * off));
+            g.drawLine ({ c.x - 3.5f, c.y, c.x + 3.5f, c.y }, 1.4f);
+            g.drawLine ({ c.x, c.y - 3.5f, c.x, c.y + 3.5f }, 1.4f);
+        }
     }
+    if (l.on <= 0.0f) return;
 
-    // the string swings as loud as the voice sounds
-    const float length = bottom - c.y, swing = 5.5f * level * juce::jmin (1.0f, length / 90.0f);
-    const float beat = (float) std::sin (time * juce::MathConstants<double>::twoPi * (3.1 + 0.37 * v));
-    juce::Path string;
-    string.startNewSubPath (c.x, bottom);
-    for (int i = 1; i <= 24; ++i)
+    // the string swings as loud as the voice sounds; its threads open with it and follow a little later
+    const float length = bottom - c.y - headRadius + 0.5f, loud = l.level * juce::jmin (1.0f, length / 74.0f), swing = 5.5f * loud;
+    paintGlow (g, v / 2, c, (0.10f + 0.10f * l.level) * alpha);
+    paintString (g, { c.x, bottom }, length, 2, 2.9f * (0.55f + 0.75f * loud), colour, 1.65f + 0.35f * l.over, alpha, [&] (float f, float late)
     {
-        const float f = (float) i / 24.0f;
-        string.lineTo (c.x + swing * beat * std::sin (juce::MathConstants<float>::pi * f) + 0.45f * swing * std::sin (3.0f * juce::MathConstants<float>::pi * f) * (float) std::sin (time * 31.0 + v), bottom - length * f);
-    }
-    const juce::ColourGradient body (colour.withAlpha ((0.75f + 0.25f * level) * alpha), 0.0f, c.y, colour.withAlpha (0.22f * alpha), 0.0f, bottom, false);
-    if (level > 0.05f)
-    {
-        g.setColour (colour.withAlpha (0.16f * level * alpha));
-        g.strokePath (string, juce::PathStrokeType (7.0f, juce::PathStrokeType::curved));
-    }
-    g.setGradientFill (body);
-    g.strokePath (string, juce::PathStrokeType (chosen || over ? 2.6f : 2.0f, juce::PathStrokeType::curved));
+        const double now = time - late;
+        return swing * std::sin (juce::MathConstants<float>::pi * f) * (float) std::sin (now * juce::MathConstants<double>::twoPi * (3.1 + 0.37 * v))
+             + 0.45f * swing * std::sin (3.0f * juce::MathConstants<float>::pi * f) * (float) std::sin (now * 31.0 + v);
+    });
 
-    // its head
-    const float radius = 14.5f;
-    const float reach = radius * (1.35f + 0.8f * level);
-    g.setGradientFill (juce::ColourGradient (colour.withAlpha ((0.35f + 0.4f * level) * alpha), c.x, c.y, colour.withAlpha (0.0f), c.x + reach, c.y, true));
-    g.fillEllipse (juce::Rectangle<float> (reach * 2.0f, reach * 2.0f).withCentre (c));
-    const auto disc = juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (c);
-    g.setColour (t.bg0);
-    g.fillEllipse (disc.expanded (1.0f));
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff2f1f4).withMultipliedBrightness (0.35f + 0.65f * alpha), 0.0f, disc.getY(), juce::Colour (0xffc9c8ce).withMultipliedBrightness (0.35f + 0.65f * alpha), 0.0f, disc.getBottom(), false));
-    g.fillEllipse (disc.reduced (2.2f));
-    g.setColour (colour.withAlpha (alpha));
-    g.drawEllipse (disc.reduced (0.9f), chosen || over ? 2.4f : 1.8f);
-    const bool playing = midi && levels[(size_t) v].db > -60.0f;
-    g.setColour (juce::Colour (0xff131316));
-    g.setFont (st::fonts::bold (12.0f));
-    g.drawFittedText (midi ? (playing ? noteName (juce::roundToInt (noteShown[(size_t) v])) : juce::String()) : headText (proc, v), disc.toNearestInt().reduced (2, 0), juce::Justification::centred, 1, 0.7f);
+    if (l.chosen > 0.0f)
+    {
+        constexpr float halo = 21.6f;
+        juce::ColourGradient light (colour.withAlpha (0.14f * l.chosen * alpha), c.x, c.y, colour.withAlpha (0.0f), c.x + halo, c.y, true);
+        light.addColour (0.91, colour.withAlpha (0.14f * l.chosen * alpha));
+        g.setGradientFill (light);
+        g.fillEllipse (juce::Rectangle<float> (halo * 2.0f, halo * 2.0f).withCentre (c));
+    }
+    paintHead (g, c, headRadius * (0.5f + 0.5f * l.on), l.arc, colour, 1.95f, alpha, l.over);            // grows out of the small ring
+    g.setColour (t.text.withAlpha (alpha));
+    g.setFont (st::fonts::semibold (12.5f));
+    if (st::fonts::stringWidth (g.getCurrentFont(), l.text) > 26.0f) g.setFont (st::fonts::semibold (10.6f));
+    g.drawText (l.text, juce::Rectangle<float> (40.0f, 20.0f).withCentre (c), juce::Justification::centred, false);
 }
 
-void HarmonyStage::paintLead (juce::Graphics& g, float life) const
+void HarmonyStage::paintLead (juce::Graphics& g) const
 {
     const auto& t = st::Theme::get();
-    const bool muted = isOn (proc, ids::mainMute) && life > 0.5f, over = hover == lead || dragged == lead;
-    const auto colour = muted ? t.textFaint : style::leadColour();
-    const auto c = leadShown;
-    const float level = muted ? 0.0f : leadLevel.norm (-50.0f, -4.0f), bottom = ground();
+    const auto& l = main.look;
+    const auto colour = t.textFaint.interpolatedWith (style::leadColour(), l.on);
+    const auto c = l.at;
+    const float bottom = ground(), length = bottom - c.y - leadRadius + 0.5f;
 
-    // the column, filled as high as the voice is loud
-    const auto column = juce::Rectangle<float>::leftTopRightBottom (c.x - 5.0f, c.y, c.x + 5.0f, bottom);
-    g.saveState();
-    g.reduceClipRegion (0, 0, getWidth(), (int) bottom);
-    g.setColour (colour.withAlpha (0.006f + 0.009f * level));
-    for (float w = 2.0f; w <= 50.0f; w += 1.6f) g.fillRoundedRectangle (column.expanded (w, w * 0.7f), 5.0f + w);
-    g.restoreState();
-    g.setGradientFill (juce::ColourGradient (colour.withAlpha (0.42f), 0.0f, c.y, colour.withAlpha (0.2f), 0.0f, bottom, false));
-    g.fillRoundedRectangle (column, 5.0f);
-    if (level > 0.01f)
+    paintGlow (g, limits::numPairs, c, (0.10f + 0.04f * l.level) * (0.4f + 0.6f * l.on));
+    const float swing = 2.4f * l.level;
+    paintString (g, { c.x, bottom }, length, 5, 3.6f * (0.55f + 0.7f * l.level), colour, 1.65f, 0.6f + 0.4f * l.on, [&] (float f, float late)
     {
-        g.setGradientFill (juce::ColourGradient (colour.brighter (0.25f), 0.0f, bottom - column.getHeight() * level, colour.withAlpha (0.75f), 0.0f, bottom, false));
-        g.fillRoundedRectangle (column.withTop (bottom - column.getHeight() * level), 5.0f);
+        const double now = time - late;
+        return swing * std::sin (juce::MathConstants<float>::pi * f) * ((float) std::sin (now * juce::MathConstants<double>::twoPi * 2.7) + 0.5f * std::sin (6.0f * f + (float) std::sin (now * 5.3)));
+    });
+    // lit as high as the voice is loud
+    if (l.level > 0.0f)
+    {
+        const float h = length * l.level;
+        g.setColour (lit (colour, 0.1f).withAlpha (juce::jmin (1.0f, h / 4.0f)));
+        g.fillRoundedRectangle (c.x - 2.06f, bottom - h, 4.12f, h, 2.06f);
     }
 
-    // the capsule on top: what is sung
-    const auto capsule = juce::Rectangle<float> (46.0f, 56.0f).withCentre ({ c.x, c.y });
-    g.setColour (t.bg0);
-    g.fillRoundedRectangle (capsule.expanded (1.5f), 24.0f);
-    g.setGradientFill (juce::ColourGradient (colour.brighter (0.15f), 0.0f, capsule.getY(), colour.darker (0.35f), 0.0f, capsule.getBottom(), false));
-    g.fillRoundedRectangle (capsule, 23.0f);
-    const auto inside = capsule.reduced (2.2f);
-    g.setGradientFill (juce::ColourGradient (t.bg4.darker (0.1f), 0.0f, inside.getY(), t.bg1, 0.0f, inside.getBottom(), false));
-    g.fillRoundedRectangle (inside, 21.0f);
-    if (over) { g.setColour (juce::Colours::white.withAlpha (0.35f)); g.drawRoundedRectangle (capsule.expanded (1.0f), 24.0f, 1.2f); }
-    g.setColour (muted ? t.textFaint : t.text);
-    g.setFont (st::fonts::semibold (12.0f));
-    g.drawText (muted ? "Mute" : "Lead", inside.withTrimmedBottom (13.0f).withTrimmedTop (3.0f), juce::Justification::centred, false);
+    paintHead (g, c, leadRadius, l.arc, colour, 2.35f, 1.0f, l.over);
+    g.setColour (t.textFaint.interpolatedWith (t.text, l.on));
+    g.setFont (st::fonts::semibold (12.9f));
+    g.drawText (l.text, juce::Rectangle<float> (50.0f, 18.0f).withCentre ({ c.x, c.y - 4.5f }), juce::Justification::centred, false);
     // breath under the name
+    g.setColour (lit (colour, 0.1f).withAlpha (0.55f + 0.45f * l.level));
     for (int i = -2; i <= 2; ++i)
     {
-        const float h = 3.0f + 13.0f * level * (1.0f - 0.22f * (float) std::abs (i)) * (0.6f + 0.4f * (float) std::sin (time * 9.0 + i * 1.7));
-        g.setColour (colour.withAlpha (0.5f + 0.5f * level));
-        g.fillRoundedRectangle (juce::Rectangle<float> (2.6f, h).withCentre ({ c.x + 5.0f * (float) i, inside.getBottom() - 16.0f }), 1.3f);
+        const float h = 2.4f + 11.0f * l.level * (1.0f - 0.22f * (float) std::abs (i)) * (0.6f + 0.4f * (float) std::sin (time * 9.0 + i * 1.7));
+        g.fillRoundedRectangle (juce::Rectangle<float> (1.95f, h).withCentre ({ c.x + 4.8f * (float) i, c.y + 9.0f }), 0.97f);
     }
+}
+
+void HarmonyStage::paintTag (juce::Graphics& g, const Tag& tag, const juce::Font& font, juce::Colour colour) const
+{
+    if (tag.alpha.current <= 0.004f || tag.text.isEmpty()) return;
+    const float round = tag.box.getHeight() * 0.5f;
+    g.setColour (st::Theme::get().bg3.withAlpha (0.95f * tag.alpha.current));
+    g.fillRoundedRectangle (tag.box, round);
+    g.setColour (juce::Colours::white.withAlpha (0.1f * tag.alpha.current));
+    g.drawRoundedRectangle (tag.box.reduced (0.4f), round - 0.4f, 0.8f);
+    g.setColour (colour.withAlpha (tag.alpha.current));
+    g.setFont (font);
+    g.drawText (tag.text, tag.box, juce::Justification::centred, false);
 }
 
 void HarmonyStage::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const bool sectionOn = isOn (proc, ids::harmoniesOn), midi = isOn (proc, ids::midiOn);
-    const float life = sectionOn ? 1.0f : 0.35f;
-    paintStage (g);
     for (int pass = 0; pass < 2; ++pass)
         for (int v = limits::numVoices; --v >= 0;)
-            if (isOn (proc, ids::voice (v, "on")) == (pass == 1)) paintVoice (g, v, life, midi);
-    paintLead (g, life);
-
-    // what a voice is, while the pointer is on it
-    if (const int item = dragged >= 0 ? dragged : hover; item >= 0)
-    {
-        const auto c = item == lead ? leadShown : shown[(size_t) item];
-        auto text = item == lead ? "Lead   " + proc.param (ids::mainLevel).getCurrentValueAsText()
-                                 : (midi ? juce::String() : partText (proc, item) + "   ") + proc.param (ids::voice (item, "level")).getCurrentValueAsText() + "   " + proc.param (ids::voice (item, "pan")).getCurrentValueAsText();
-        if (item != lead && ! isOn (proc, ids::voice (item, "on"))) text = "Click to add voice " + voiceName (item);
-        const auto font = st::fonts::semibold (11.5f);
-        const float w = st::fonts::stringWidth (font, text) + 22.0f;
-        const auto tag = juce::Rectangle<float> (w, 21.0f).withCentre ({ juce::jlimit (w * 0.5f + 8.0f, (float) getWidth() - w * 0.5f - 8.0f, c.x), c.y - (item == lead ? 42.0f : 29.0f) });
-        g.setColour (t.bg3.withAlpha (0.95f));
-        g.fillRoundedRectangle (tag, 10.5f);
-        g.setColour (t.text);
-        g.setFont (font);
-        g.drawText (text, tag, juce::Justification::centred, false);
-    }
-
-    juce::String message;
-    if (! sectionOn) message = "Harmonies are off";
-    else
-    {
-        bool any = false;
-        for (int v = 0; v < limits::numVoices; ++v) any = any || isOn (proc, ids::voice (v, "on"));
-        const auto& held = proc.getEngine().harmonizer.midiNote;
-        if (! any) message = "Pick a voicing, or click a voice to add it";
-        else if (midi && std::all_of (held.begin(), held.end(), [] (auto& n) { return n.load() < 0; }))
-            message = "Hold notes on a keyboard and the voices sing them";
-        else if (! midi && proc.getScale() == Scale::chromatic)
-            for (int v = 0; v < limits::numVoices && message.isEmpty(); ++v)
-                if (isOn (proc, ids::voice (v, "on")) && choice (proc, ids::voice (v, "interval")) % 12 != 0)
-                    message = "Choose the song's key above and the voices follow its scale";
-    }
-    if (message.isNotEmpty())
-    {
-        const auto font = st::fonts::medium (12.5f);
-        const float w = st::fonts::stringWidth (font, message) + 28.0f;
-        const auto tag = juce::Rectangle<float> (w, 24.0f).withCentre ({ (float) getWidth() * 0.5f, 60.0f });
-        g.setColour (t.bg3.withAlpha (0.92f));
-        g.fillRoundedRectangle (tag, 12.0f);
-        g.setFont (font);
-        g.setColour (t.textDim.brighter (0.2f));
-        g.drawText (message, tag, juce::Justification::centred, false);
-    }
+        {
+            const auto& l = voices[(size_t) v].look;
+            if ((l.on > 0.5f) == (pass == 1) && g.clipRegionIntersects (strip (l, false))) paintVoice (g, v);
+        }
+    if (g.clipRegionIntersects (strip (main.look, true))) paintLead (g);
+    paintTag (g, hint, st::fonts::semibold (12.0f), t.text);
+    paintTag (g, message, st::fonts::medium (12.9f), t.textDim.brighter (0.2f));
 }
 
 void HarmonyStage::mouseMove (const juce::MouseEvent& e)
@@ -282,10 +407,9 @@ void HarmonyStage::mouseMove (const juce::MouseEvent& e)
     setMouseCursor (now < 0 ? juce::MouseCursor::NormalCursor : now < lead && ! isOn (proc, ids::voice (now, "on")) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::DraggingHandCursor);
     setTooltip (now < 0 ? juce::String() : now == lead ? "The lead vocal: drag up or down for its level, double-click to reset, right-click to mute"
                 : "Voice " + voiceName (now) + ": drag for pan and level, double-click to reset, right-click to switch it off and for more");
-    repaint();
 }
 
-void HarmonyStage::mouseExit (const juce::MouseEvent&) { if (dragged < 0) { hover = -1; repaint(); } }
+void HarmonyStage::mouseExit (const juce::MouseEvent&) { if (dragged < 0) hover = -1; }
 
 void HarmonyStage::switchVoice (int v, bool on)
 {
@@ -389,7 +513,6 @@ void HarmonyStage::mouseUp (const juce::MouseEvent& e)
     if (dragged >= 0 && moved) proc.undoManager.setCurrentTransactionName (dragged == lead ? juce::String ("Main Vocal Level") : "Harmony " + voiceName (dragged) + "  moved");
     dragged = -1;
     mouseMove (e);
-    repaint();
 }
 
 void HarmonyStage::mouseDoubleClick (const juce::MouseEvent& e)
@@ -468,11 +591,13 @@ void VoicingBox::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
     const auto r = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (t.bg3.withAlpha (isMouseOver (true) ? 1.0f : 0.85f));
-    g.fillRoundedRectangle (r, 6.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.07f));
-    g.drawRoundedRectangle (r, 6.0f, 1.0f);
-    g.setFont (st::fonts::semibold (12.5f));
+    const bool over = isMouseOver (true);
+    const float round = r.getHeight() * 0.5f;
+    g.setColour (t.silkFace.interpolatedWith (juce::Colours::white, over ? 0.05f : 0.0f).withAlpha (0.8f));
+    g.fillRoundedRectangle (r, round);
+    g.setColour (juce::Colours::white.withAlpha (over ? 0.22f : 0.14f));
+    g.drawRoundedRectangle (r, round, 0.75f);
+    g.setFont (st::fonts::semibold (12.9f));
     g.setColour (usable && current >= 0 ? t.text : t.textDim);
     g.drawText (text, r.reduced (28.0f, 0.0f), juce::Justification::centred, true);
 }
@@ -519,11 +644,9 @@ void VoicingBox::showMenu()
 //==============================================================================
 PairLine::PairLine (StVoxProcessor& p, int index)
     : proc (p), pair (index), colour (style::pairColour (index)),
-      solo (st::icons::Icon::headphones, "Solo: hear only this pair (and other soloed ones)")
+      solo ("Solo: hear only this pair (and other soloed ones)", colour)
 {
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    solo.setMinimal (true);
-    solo.setOnColour (colour);
     addAndMakeVisible (solo);
     solo.onClick = [this]
     {
@@ -531,6 +654,20 @@ PairLine::PairLine (StVoxProcessor& p, int index)
         const int bits = 3 << (pair * 2);
         s.store ((s.load() & bits) != 0 ? s.load() & ~bits : s.load() | bits);
     };
+}
+
+void PairLine::SoloButton::paintButton (juce::Graphics& g, bool over, bool)
+{
+    const auto& t = st::Theme::get();
+    const auto c = getLocalBounds().toFloat().getCentre().translated (-0.2f, -0.7f);
+    juce::Path band;
+    band.startNewSubPath (c.x - 4.1f, c.y + 2.1f);
+    band.lineTo (c.x - 4.1f, c.y);
+    band.addCentredArc (c.x, c.y, 4.1f, 4.1f, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi);
+    band.lineTo (c.x + 4.1f, c.y + 2.1f);
+    g.setColour (getToggleState() ? lit : over ? t.text : t.textDim);
+    g.strokePath (band, juce::PathStrokeType (1.1f));
+    for (float x : { -5.15f, 2.4f }) g.fillRoundedRectangle (c.x + x, c.y + 0.7f, 2.75f, 4.1f, 1.0f);
 }
 
 void PairLine::update (bool isSelected)
@@ -551,16 +688,27 @@ void PairLine::resized() { solo.setBounds (getLocalBounds().withTrimmedRight (4)
 void PairLine::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const auto r = getLocalBounds().toFloat().reduced (0.0f, 1.0f);
+    const auto r = getLocalBounds().toFloat().reduced (0.4f, 1.4f);
+    constexpr float round = 9.6f;
     if (selected || isMouseOver (true))
     {
-        g.setColour (juce::Colours::white.withAlpha (selected ? 0.075f : 0.035f));
-        g.fillRoundedRectangle (r, 5.0f);
+        g.setColour (juce::Colours::white.withAlpha (selected ? 0.06f : 0.03f));
+        g.fillRoundedRectangle (r, round);
     }
-    TogglePill::paintPill (g, pill(), on, pill().expanded (6.0f, 5.0f).contains (getMouseXYRelative().toFloat()));
-    g.setColour (colour.withAlpha (on ? 1.0f : 0.3f));
-    g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ 49.0f, (float) getHeight() * 0.5f }));
-    g.setFont (st::fonts::semibold (12.0f));
+    if (selected)
+    {
+        g.setColour (colour.withAlpha (on ? 0.4f : 0.25f));
+        g.drawRoundedRectangle (r, round, 0.75f);
+    }
+    TogglePill::paintPill (g, pill(), on, pill().expanded (6.0f, 5.0f).contains (getMouseXYRelative().toFloat()), colour);
+    const float middle = (float) getHeight() * 0.5f;
+    for (int i = -1; i <= 1; ++i)
+    {
+        const float h = i == 0 ? 1.5f : 0.85f;
+        g.setColour (colour.withAlpha ((i == 0 ? 1.0f : 0.45f) * (on ? 1.0f : 0.4f)));
+        g.fillRoundedRectangle (juce::Rectangle<float> (9.0f, h).withCentre ({ 48.8f, middle + 2.1f * (float) i }), h * 0.5f);
+    }
+    g.setFont (st::fonts::semibold (12.9f));
     g.setColour (on ? t.text : t.textFaint);
     g.drawFittedText (text, getLocalBounds().withTrimmedLeft (61).withTrimmedRight (32), juce::Justification::centredLeft, 1, 0.8f);
 }
@@ -584,10 +732,10 @@ juce::Rectangle<int> GridCard::cell (int col, int row) const
 void GridCard::paintFrame (juce::Graphics& g, const juce::String& title, float alpha, int indent) const
 {
     const auto box = getLocalBounds().toFloat().reduced ((float) pad);
-    style::paintCard (g, box, 10.0f, style::controlColour(), 0.0f);
-    g.setFont (st::fonts::semibold (13.0f));
+    style::paintCard (g, box, radius, style::controlColour(), 0.0f);
+    g.setFont (st::fonts::semibold (13.7f));
     g.setColour (st::Theme::get().text.withAlpha (alpha));
-    g.drawText (title, juce::Rectangle<float> (box.getX() + (float) (inset + 1 + indent), box.getY() + 8.0f, 160.0f, 20.0f), juce::Justification::centredLeft, false);
+    g.drawText (title, juce::Rectangle<float> (box.getX() + (float) (inset + 1 + indent), box.getY() + 7.4f, 160.0f, 20.0f), juce::Justification::centredLeft, false);
 }
 
 //==============================================================================
@@ -599,21 +747,9 @@ juce::Rectangle<float> PairCard::SideRow::cell (int i) const
 
 void PairCard::SideRow::paint (juce::Graphics& g)
 {
-    const auto& t = st::Theme::get();
-    static const char* const names[] = { "Both", "Left", "Right" };
+    static const juce::StringArray names { "Both", "Left", "Right" };
     style::paintLabel (g, "Edit", getLocalBounds().toFloat().withHeight ((float) FillSlider::labelHeight - 2.0f).withTrimmedLeft (1.0f), juce::Justification::centredLeft, hover >= 0);
-    style::paintWell (g, getLocalBounds().toFloat().removeFromBottom ((float) FillSlider::barHeight), 5.0f);
-    for (int i = 0; i < 3; ++i)
-    {
-        if (i == chosen)
-        {
-            g.setColour (style::controlColour().withAlpha (0.16f));
-            g.fillRoundedRectangle (cell (i).reduced (2.0f), 3.5f);
-        }
-        g.setFont (st::fonts::semibold (11.5f));
-        g.setColour (i == chosen ? t.text : i == hover ? t.text.withAlpha (0.85f) : t.textFaint.brighter (0.12f));
-        g.drawText (names[i], cell (i), juce::Justification::centred, false);
-    }
+    ChoiceRow::paintBar (g, getLocalBounds().toFloat().removeFromBottom ((float) FillSlider::barHeight), names, chosen, hover, colour);
 }
 
 void PairCard::SideRow::mouseMove (const juce::MouseEvent& e)
@@ -681,6 +817,7 @@ void PairCard::update (bool force)
     if (! force && l == linked && o == on && mix == mixing && mid == midi) return;
     linked = l; on = o; mixing = mix; midi = mid;
     sides.chosen = linked ? 0 : 1 + (voice & 1);
+    sides.colour = style::pairColour (voice / 2);
     sides.repaint();
     static const char* const id[] = { "interval", "octave", "level", "pan", "formant" };
     for (int i = 0; i < count; ++i)
@@ -692,7 +829,7 @@ void PairCard::update (bool force)
         s.setAlpha (! usable ? 0.35f : on ? 1.0f : 0.55f);
     }
     resized();
-    repaint();
+    back.repaint();
 }
 
 void PairCard::tick()
@@ -704,15 +841,16 @@ void PairCard::tick()
 
 void PairCard::resized()
 {
+    GridCard::resized();
     for (int i = 0; i < count; ++i) sliders[(size_t) i]->setBounds (cell (i / 2, i % 2));
     sides.setBounds (cell (2, 1));
 }
 
-void PairCard::paint (juce::Graphics& g)
+void PairCard::paintBack (juce::Graphics& g) const
 {
     paintFrame (g, "Pair " + juce::String (voice / 2 + 1), on ? 1.0f : 0.5f, 14);
     g.setColour (style::pairColour (voice / 2).withAlpha (on ? 1.0f : 0.4f));
-    g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ (float) (pad + inset) + 4.5f, (float) pad + 18.0f }));
+    g.fillRoundedRectangle (juce::Rectangle<float> (10.0f, 1.8f).withCentre ({ (float) (pad + inset) + 4.8f, (float) pad + 17.5f }), 0.9f);
 }
 
 //==============================================================================
@@ -744,29 +882,39 @@ void SettingsCard::tick (double dt)
 
 void SettingsCard::resized()
 {
+    GridCard::resized();
     FillSlider* const all[] = { &pitch, &time, &lowCut, &highCut, &voices, &width };
     for (int i = 0; i < 6; ++i) all[i]->setBounds (cell (i / 2, i % 2));
     auto top = getLocalBounds().reduced (pad).reduced (inset, 8).removeFromTop (20);
-    lock.setBounds (top.getX() + 64, top.getY() + 2, 16, 16);
+    lock.setBounds (top.getX() + 70, top.getY() + 1, 16, 16);
     mute.setBounds (top.removeFromRight (92));
     top.removeFromRight (10);
     snap.setBounds (top.removeFromRight (114));
 }
-
-void SettingsCard::paint (juce::Graphics& g) { paintFrame (g, "All voices"); }
 
 //==============================================================================
 namespace { const juce::Identifier kVoice { "voice" }; }
 
 HarmoniesView::HarmoniesView (StVoxProcessor& p)
     : proc (p), stage (p), voicing (p), card (p), settings (p),
+      list ([] (juce::Graphics& g, juce::Rectangle<float> r)
+      {
+          const auto box = r.reduced ((float) GridCard::pad);
+          style::paintCard (g, box, GridCard::radius, {}, 0.0f);
+          g.setFont (st::fonts::semibold (13.7f));
+          g.setColour (st::Theme::get().text);
+          g.drawText ("Pairs", box.withTrimmedLeft (12.0f).withTrimmedTop (7.4f).withHeight (20.0f), juce::Justification::centredLeft, false);
+      }),
       midi (p, ids::midiOn, "MIDI", "MIDI: the voices sing the notes you play instead of intervals. Send MIDI to ST Vox from your DAW."),
       hold (p, ids::midiHold, "Hold", "Hold: the last chord keeps singing after you let go"),
       unison (p, ids::midiUnison, "Unison", "Unison: several voices per note, thicker; fewer different notes"),
-      voices (p.param (ids::midiVoices), &p.undoManager), spread (p.param (ids::midiSpread), &p.undoManager, "Spread")
+      voices (p, ids::midiVoices, {}, { "2", "4", "8" }, "Voices per note"),
+      spread (p, ids::midiSpread, "Spread", "Spread: how far the unison voices are detuned against each other")
 {
+    addAndMakeVisible (floor);
     addAndMakeVisible (stage);
     addAndMakeVisible (voicing);
+    addAndMakeVisible (list);
     addAndMakeVisible (card);
     addAndMakeVisible (settings);
     for (int i = 0; i < limits::numPairs; ++i)
@@ -775,9 +923,6 @@ HarmoniesView::HarmoniesView (StVoxProcessor& p)
         lines.back()->onSelect = [this, i] { if (card.getVoice() / 2 != i) selectVoice (i * 2); };
         addAndMakeVisible (*lines.back());
     }
-    voices.setTooltip ("Voices per note");
-    voices.setAccent (style::controlColour());
-    spread.setTooltip ("Spread: how far the unison voices are detuned against each other");
     addAndMakeVisible (midi);
     for (juce::Component* c : { (juce::Component*) &hold, (juce::Component*) &unison, (juce::Component*) &voices, (juce::Component*) &spread }) addChildComponent (c);
     stage.onSelect = [this] (int v) { selectVoice (v); };
@@ -824,15 +969,16 @@ void HarmoniesView::resized()
     // the same heights as in the correction section, so nothing jumps when the section changes
     constexpr int margin = 14, gap = 8;
     auto bottom = all.removeFromBottom (CardRow::height + 4).withTrimmedTop (ModuleCard::pad).withHeight (ModuleCard::height).reduced (margin, 0);
-    screen = all;
-    stage.setBounds (screen);
+    floor.setBounds (all);
+    stage.setBounds (all);
 
-    list = bottom.removeFromLeft (220);
+    const auto pairs = bottom.removeFromLeft (220);
+    list.setBounds (pairs.expanded (GridCard::pad));
     bottom.removeFromLeft (gap);
     const int each = (bottom.getWidth() - gap) / 2;
     card.setBounds (bottom.removeFromLeft (each).expanded (GridCard::pad));
     settings.setBounds (bottom.removeFromRight (each).expanded (GridCard::pad));
-    auto l = list.reduced (6, 0).withTrimmedTop (32).withTrimmedBottom (6);
+    auto l = pairs.reduced (6, 0).withTrimmedTop (32).withTrimmedBottom (6);
     const int line = l.getHeight() / limits::numPairs;
     for (auto& x : lines) x->setBounds (l.removeFromTop (line));
 
@@ -845,26 +991,9 @@ void HarmoniesView::resized()
     auto left = juce::Rectangle<int> (18, 13, 340, 26);
     unison.setBounds (left.removeFromLeft (82));
     left.removeFromLeft (6);
-    voices.setBounds (left.removeFromLeft (104));
+    voices.setBounds (left.removeFromLeft (104).withHeight (FillSlider::barHeight));
     left.removeFromLeft (8);
-    spread.setBounds (left.removeFromLeft (110));
-}
-
-void HarmoniesView::paint (juce::Graphics& g)
-{
-    const auto& t = st::Theme::get();
-    g.setColour (t.bg0);
-    g.fillRect (screen);
-    style::paintCard (g, list.toFloat(), 10.0f, {}, 0.0f);
-    g.setFont (st::fonts::semibold (13.0f));
-    g.setColour (t.text);
-    g.drawText ("Pairs", list.toFloat().withTrimmedLeft (12.0f).withTrimmedTop (8.0f).withHeight (20.0f), juce::Justification::centredLeft, false);
-}
-
-void HarmoniesView::paintOverChildren (juce::Graphics& g)
-{
-    const auto r = screen.toFloat();
-    st::paint::fadedLine (g, { 10.0f, r.getBottom() - 0.5f }, { r.getRight() - 10.0f, r.getBottom() - 0.5f }, juce::Colours::white.withAlpha (0.13f), 1.0f, 0.2f);
+    spread.setBounds (left.removeFromLeft (110).withHeight (FillSlider::barHeight));
 }
 
 } // namespace stvox

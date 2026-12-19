@@ -1504,10 +1504,12 @@ static void testStripText()
 static void testGestures()
 {
     int tried = 0, values = 0;
+    bool spread = false;
     for (int section = 0; section < 3; ++section)
         for (int module = 0; module < (section == 0 ? (int) style::Module::count : 1); ++module)
         {
             Window w (section, module);
+            if (section == 1) { setParam (*w.p, ids::midiOn, 1.0f); setParam (*w.p, ids::midiUnison, 1.0f); }   // shows Spread too
             w.play (0.1);
             if (section + module == 0) tried += st::testing::checkGestures (*w.ed, [] (bool ok, const juce::String& what) { check (ok, what); });
             everyChild<DragControl> (*w.ed, [&] (DragControl& c)
@@ -1515,6 +1517,7 @@ static void testGestures()
                 if (! c.isEnabled() || ! c.isVisible() || c.getWidth() < 10 || c.getParentComponent() == nullptr || ! c.getParentComponent()->isVisible()) return;
                 ++values;
                 auto& prm = c.getParameter();
+                spread = spread || prm.getParameterID() == ids::midiSpread;
                 const auto at = c.getLocalBounds().toFloat().withTrimmedTop ((float) c.getHeight() * 0.5f).getCentre();
                 st::testing::checkGesturesAt (c, at, prm, [] (bool ok, const juce::String& what) { check (ok, what); });
                 const float before = prm.getValue(), def = prm.getDefaultValue();
@@ -1525,7 +1528,8 @@ static void testGestures()
             });
             settle (0.02);
         }
-    check (tried == 5, "three knobs, the reference pitch and the spread of the harmonies, found " + juce::String (tried));
+    check (tried == 4, "three knobs and the reference pitch, found " + juce::String (tried));
+    check (spread, "Spread of the harmonies is among the values");
     check (values > 40, "only " + juce::String (values) + " values found");
     std::cout << "  " << tried << " knobs and number boxes, " << values << " values in the sections: typing and resetting work\n";
 }
@@ -1564,6 +1568,23 @@ static void testFrameTime()
     }
 }
 
+/** A window that opens does not show a peak from before. */
+static void testHeldPeak()
+{
+    Window w (0);
+    juce::AudioBuffer<float> loud (2, 400);
+    for (int c = 0; c < 2; ++c) juce::FloatVectorOperations::fill (loud.getWritePointer (c), 2.0f, 400);
+    juce::MidiBuffer midi;
+    w.p->processBlock (loud, midi);
+    w.ed->stepFrame (1.0 / 60.0);
+    auto held = [&] { float most = -100.0f; everyChild<UprightMeter> (*w.ed, [&] (UprightMeter& m) { most = juce::jmax (most, m.getHeldPeak()); }); return most; };
+    check (held() < -60.0f, "an opening window shows an old peak: " + juce::String (held(), 1) + " dB");
+    for (int c = 0; c < 2; ++c) juce::FloatVectorOperations::fill (loud.getWritePointer (c), 2.0f, 400);
+    w.p->processBlock (loud, midi);
+    w.ed->stepFrame (1.0 / 60.0);
+    check (held() > 0.0f, "a peak over 0 dB is not held");
+}
+
 static void testEditor()
 {
     std::cout << "Editor: gestures, popovers, text, time per frame\n";
@@ -1572,6 +1593,7 @@ static void testEditor()
     testGestures();
     testPopovers();
     testStripText();
+    testHeldPeak();
     testFrameTime();
     Favorites::testStore = nullptr;
 }
