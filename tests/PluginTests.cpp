@@ -1,6 +1,7 @@
 // ST Vox whole-plugin tests: transparency and latency in every routing, pitch tracking and correction, formants,
 // harmonies (scale and MIDI), gate, Shape, de-esser, EQ, compressor, saturation, effects, limiter, processor stress,
 // state, locks, presets, and editor snapshots (--snapshot <dir>).
+//   --state-compat [parts]                       sessions of the released version (StateCompat.cpp; also in the normal run)
 //   --render <in.wav> <out.wav> [id=value ...]   renders a file (latency compensated)
 //   --voice <out.wav>                            writes the synthetic singer the tests use
 #include "PluginProcessor.h"
@@ -12,6 +13,7 @@
 using namespace stvox;
 
 int runSnapshots (int argc, char** argv);
+int runStateCompat (const juce::StringArray& parts);       // StateCompat.cpp
 
 namespace
 {
@@ -1400,6 +1402,7 @@ int main (int argc, char** argv)
     juce::StringArray args (argv + 1, argc - 1);
     if (args.contains ("--snapshot")) return runSnapshots (argc, argv);
     juce::ScopedJuceInitialiser_GUI gui;
+    if (args.contains ("--state-compat")) { args.removeString ("--state-compat"); return runStateCompat (args) == 0 ? 0 : 1; }
     if (args.contains ("--render")) { renderFile (args); return 0; }
     if (args.contains ("--pitch"))
     {
@@ -1451,6 +1454,7 @@ int main (int argc, char** argv)
     if (wanted ("browser")) testBrowser();
     if (wanted ("ui")) testUi();
     if (wanted ("cpu")) testCpu();
+    if (wanted ("state-compat")) failures += runStateCompat ({});
 
     std::cout << (failures == 0 ? "ALL PASSED\n" : juce::String (failures) + " FAILED\n");
     return failures == 0 ? 0 : 1;
