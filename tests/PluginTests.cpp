@@ -8,6 +8,7 @@
 #include "Voice.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <map>
+#include <st_shell/testing/st_gestures.h>
 
 using namespace stvox;
 
@@ -1344,6 +1345,237 @@ static void testBrowser()
     check (std::abs (card->getX() - start.x) <= 1, "the card does not go back to its place");
 }
 
+/** An editor without a screen: audio and frames advance together, 60 frames a second. */
+struct Window
+{
+    std::unique_ptr<StVoxProcessor> p = makeProcessor (48000.0, 400);
+    std::unique_ptr<juce::AudioProcessorEditor> owned;
+    StVoxEditor* ed = nullptr;
+    juce::Image image;
+    const juce::AudioBuffer<float> voice = TestVoice::phrase (48000.0, { 57, 59, 60, 64, 62, 57, 0, 55, 57, 60, 67, 64 }, 0.42, 28.0, 38.0, true);
+    int pos = 0;
+
+    explicit Window (int section, int module = 0)
+    {
+        p->uiState.setProperty ("section", section, nullptr);
+        p->uiState.setProperty ("module", module, nullptr);
+        for (auto& id : { ids::tuneOn, ids::delayOn, ids::reverbOn, ids::modOn, ids::doublerOn }) setParam (*p, id, 1.0f);
+        setParam (*p, ids::root, 9.0f); setParam (*p, ids::scale, 2.0f); setParam (*p, ids::tuneSpeed, 62.0f);
+        setParam (*p, ids::essAmount, 55.0f); setParam (*p, ids::optoAmount, 52.0f); setParam (*p, ids::satMix, 35.0f); setParam (*p, ids::gateOpen, -38.0f);
+        p->applyVoicing (3);
+        p->applyPendingChanges();
+        owned.reset (p->createEditor());
+        ed = dynamic_cast<StVoxEditor*> (owned.get());
+        ed->setSize (StVoxEditor::designWidth, StVoxEditor::designHeight);
+        ed->driveFramesManually();
+        image = juce::Image (juce::Image::RGB, 2 * ed->getWidth(), 2 * ed->getHeight(), true);
+    }
+    void audio()
+    {
+        juce::MidiBuffer midi;
+        for (int half = 0; half < 2; ++half)
+        {
+            juce::AudioBuffer<float> b (2, 400);
+            for (int i = 0; i < 400; ++i, pos = (pos + 1) % voice.getNumSamples()) for (int c = 0; c < 2; ++c) b.setSample (c, i, voice.getSample (c, pos));
+            p->processBlock (b, midi);
+        }
+    }
+    void play (double seconds) { for (int i = 0; i < (int) (seconds * 60.0); ++i) { audio(); ed->stepFrame (1.0 / 60.0); } }
+    void paint()
+    {
+        juce::Graphics g (image);
+        g.addTransform (juce::AffineTransform::scale (2.0f));
+        ed->paintEntireComponent (g, true);
+    }
+};
+
+static void settle (double seconds = 0.08) { CFRunLoopRunInMode (kCFRunLoopDefaultMode, seconds, false); }
+
+template <typename Type>
+static Type* findChild (juce::Component& root)
+{
+    if (auto* t = dynamic_cast<Type*> (&root)) return t;
+    for (auto* c : root.getChildren()) if (auto* t = findChild<Type> (*c)) return t;
+    return nullptr;
+}
+
+template <typename Type>
+static void everyChild (juce::Component& root, const std::function<void (Type&)>& fn)
+{
+    if (auto* t = dynamic_cast<Type*> (&root)) fn (*t);
+    for (auto* c : juce::Array<juce::Component*> (root.getChildren())) everyChild<Type> (*c, fn);
+}
+
+/** Everything that opens over the window: it shows, the window still paints, and it closes the way it should. */
+static void testPopovers()
+{
+    Window w (0);
+    w.play (0.5);
+    auto& e = *w.ed;
+    auto& content = e.getContent();
+    auto escape = [] (juce::Component* c) { if (c != nullptr) c->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)); settle(); };
+    auto clickElsewhere = [&] { e.mouseDown (st::testing::mouseEvent (e.getCorrection(), { 500.0f, 200.0f })); settle(); };
+    auto shows = [&] (juce::Component* c, const char* what)
+    {
+        for (int i = 0; i < 40; ++i) { w.audio(); e.stepFrame (1.0 / 60.0); }
+        check (c != nullptr && c->isVisible() && c->getAlpha() > 0.98f, juce::String (what) + " does not open");
+        if (c != nullptr) check (content.getLocalBounds().intersects (content.getLocalArea (c, c->getLocalBounds())), juce::String (what) + " is outside the window");
+        w.paint();
+    };
+    for (int way = 0; way < 2; ++way)
+    {
+        e.getUtility().onEditScale();
+        auto* scale = findChild<ScalePopover> (e);
+        shows (scale, "scale notes");
+        check (scale == nullptr || content.getLocalBounds().contains (scale->getPanelBounds() + scale->getPosition()), "the scale notes are cut off");
+        if (way == 0) escape (scale); else clickElsewhere();
+        check (findChild<ScalePopover> (e) == nullptr, "scale notes stay open");
+
+        e.openPresets();
+        auto* browser = e.getPresetBrowser();
+        shows (browser, "presets");
+        check (browser == nullptr || content.getLocalBounds().contains (browser->getPanelBounds() + browser->getPosition()), "the presets are cut off");
+        if (way == 0) escape (browser); else clickElsewhere();
+        check (e.getPresetBrowser() == nullptr, "presets stay open");
+    }
+    // one closes the other
+    e.openPresets();
+    e.getUtility().onEditScale();
+    check (e.getPresetBrowser() == nullptr && findChild<ScalePopover> (e) != nullptr, "presets and scale notes are open together");
+    e.openPresets();
+    check (e.getPresetBrowser() != nullptr && findChild<ScalePopover> (e) == nullptr, "scale notes and presets are open together");
+    clickElsewhere();
+
+    // a click on a key of the popover edits the scale
+    e.getUtility().onEditScale();
+    if (auto* scale = findChild<ScalePopover> (e))
+    {
+        shows (scale, "scale notes");
+        const int before = w.p->getScaleMask();
+        const auto keys = scale->getContentBounds();
+        st::testing::click (*scale, { (float) keys.getX() + (float) keys.getWidth() / 14.0f, (float) keys.getBottom() - 12.0f });
+        check (w.p->getScaleMask() == (before ^ 1) && w.p->getScale() == Scale::custom, "a click on C does not take it out of the scale");
+    }
+    clickElsewhere();
+
+    e.openMultiView();
+    auto* multi = findChild<st::MultiView> (e);
+    shows (multi, "multiview");
+    settle (0.2);
+    w.paint();
+    if (multi != nullptr && multi->onClose) multi->onClose();
+    settle();
+    check (findChild<st::MultiView> (e) == nullptr, "multiview stays open");
+
+    e.getHeader().showUndoHistory();
+    check (e.getHeader().getUndoHistory() != nullptr, "undo history does not open");
+    w.paint();
+    st::TextPrompt::show (content, "Save preset", "Name", "Save", [] (const juce::String&) {});
+    w.paint();
+    check (findChild<st::TextPrompt> (e) != nullptr, "the save prompt does not open");
+}
+
+/** Nothing in the strip is cut off: every key, scale and reference pitch fits its place at full size. */
+static void testStripText()
+{
+    Window w (0);
+    const auto font = st::fonts::semibold (12.5f);
+    int pills = 0;
+    everyChild<KeyPill> (*w.ed, [&] (KeyPill& pill)
+    {
+        ++pills;
+        const auto* choices = dynamic_cast<juce::AudioParameterChoice*> (&pill.getParameter());
+        if (choices == nullptr) { check (false, "a pill without choices"); return; }
+        for (auto& name : choices->choices)
+        {
+            const float room = (float) pill.getWidth() - 29.8f, need = st::fonts::stringWidth (font, name);
+            check (need * 0.75f <= room, name + " does not fit its pill: " + juce::String (need, 1) + " px in " + juce::String (room, 1));
+            if (need > room) std::cout << "  " << name << " is written narrower (" << juce::String (100.0f * room / need, 0) << " %)\n";
+        }
+    });
+    check (pills == 2, "two pills in the strip, found " + juce::String (pills));
+    everyChild<FillSlider> (*w.ed, [&] (FillSlider& s)
+    {
+        if (s.getWidth() > 0) check (st::fonts::stringWidth (st::fonts::semibold (11.2f), s.getParameter().getCurrentValueAsText()) < (float) s.getWidth(), "a value does not fit its field");
+    });
+}
+
+/** The family's gestures on every value of every section and card: double-click types, Cmd- and Alt-click reset. */
+static void testGestures()
+{
+    int tried = 0, values = 0;
+    for (int section = 0; section < 3; ++section)
+        for (int module = 0; module < (section == 0 ? (int) style::Module::count : 1); ++module)
+        {
+            Window w (section, module);
+            w.play (0.1);
+            if (section + module == 0) tried += st::testing::checkGestures (*w.ed, [] (bool ok, const juce::String& what) { check (ok, what); });
+            everyChild<DragControl> (*w.ed, [&] (DragControl& c)
+            {
+                if (! c.isEnabled() || ! c.isVisible() || c.getWidth() < 10 || c.getParentComponent() == nullptr || ! c.getParentComponent()->isVisible()) return;
+                ++values;
+                auto& prm = c.getParameter();
+                const auto at = c.getLocalBounds().toFloat().withTrimmedTop ((float) c.getHeight() * 0.5f).getCentre();
+                st::testing::checkGesturesAt (c, at, prm, [] (bool ok, const juce::String& what) { check (ok, what); });
+                const float before = prm.getValue(), def = prm.getDefaultValue();
+                prm.setValueNotifyingHost (def > 0.5f ? 0.23f : 0.77f);
+                st::testing::click (c, at, juce::ModifierKeys::altModifier);
+                check (std::abs (prm.getValue() - def) < 1.0e-4f, prm.getName (64) + ": Alt-click resets");
+                prm.setValueNotifyingHost (before);
+            });
+            settle (0.02);
+        }
+    check (tried == 5, "three knobs, the reference pitch and the spread of the harmonies, found " + juce::String (tried));
+    check (values > 40, "only " + juce::String (values) + " values found");
+    std::cout << "  " << tried << " knobs and number boxes, " << values << " values in the sections: typing and resetting work\n";
+}
+
+/** What one frame of the whole window costs at 2x while audio runs (the worst case: a host repaints only what changed). */
+static void testFrameTime()
+{
+    static const char* const names[] = { "Correction", "Harmonies", "Effects" };
+    for (int section = 0; section < 3; ++section)
+    {
+        Window w (section);
+        w.play (3.0);
+        w.paint();
+        std::vector<double> whole, tick;
+        for (int i = 0; i < 360; ++i)
+        {
+            w.audio();
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            w.ed->stepFrame (1.0 / 60.0);
+            const auto t1 = juce::Time::getMillisecondCounterHiRes();
+            w.paint();
+            whole.push_back (juce::Time::getMillisecondCounterHiRes() - t0);
+            tick.push_back (t1 - t0);
+        }
+        std::sort (whole.begin(), whole.end());
+        std::sort (tick.begin(), tick.end());
+        auto at = [] (const std::vector<double>& v, double part) { return v[(size_t) (part * (double) (v.size() - 1))]; };
+        juce::String load;
+       #if ! JUCE_WINDOWS
+        double now[1] = {};
+        if (getloadavg (now, 1) == 1) load = ", machine load " + juce::String (now[0], 1);
+       #endif
+        std::cout << "  " << juce::String (names[section]).paddedRight (' ', 11) << " whole window at 2x: median " << juce::String (at (whole, 0.5), 2) << " ms, 95 % " << juce::String (at (whole, 0.95), 2)
+                  << " ms, of which the update " << juce::String (at (tick, 0.5), 2) << " ms" << load << "\n";
+        check (at (whole, 0.5) < 10.0, juce::String (names[section]) + ": a frame takes " + juce::String (at (whole, 0.5), 2) + " ms");
+    }
+}
+
+static void testEditor()
+{
+    std::cout << "Editor: gestures, popovers, text, time per frame\n";
+    juce::PropertySet stars;
+    Favorites::testStore = &stars;
+    testGestures();
+    testPopovers();
+    testStripText();
+    testFrameTime();
+    Favorites::testStore = nullptr;
+}
+
 static void testCpu()
 {
     std::cout << "CPU (one core, 512-sample blocks)\n";
@@ -1450,6 +1682,7 @@ int main (int argc, char** argv)
     if (wanted ("presets")) testPresets();
     if (wanted ("browser")) testBrowser();
     if (wanted ("ui")) testUi();
+    if (wanted ("editor")) testEditor();
     if (wanted ("cpu")) testCpu();
 
     std::cout << (failures == 0 ? "ALL PASSED\n" : juce::String (failures) + " FAILED\n");
