@@ -12,12 +12,18 @@ Plugin-specific notes:
 
 - North star: the one-window workflow of modern all-in-one vocal suites (utility bar with input, key and limiter around
   three section icons; a full-width display above a scrolling row of module cards with live miniatures; harmonies as
-  strings on a stage; effects as three columns), in ST materials: matte grey knobs and caps, graphite cards, hairlines that fade
-  at the ends, native menus. **Calm first**: controls are neutral (`style::controlColour()`), colour only appears in pictures
-  of the sound (one per module in `Source/ui/Style.*`, rose for the plugin and the lead); one slider (`FillSlider`), one quiet
-  value (`InlineValue`), one label style (`style::paintLabel`), one card grid (`ModuleDetail`, also used by the harmonies);
-  rarely needed controls sit behind More, locks and copy buttons appear on hover. Everything is
-  drawn by us. No third-party names, presets, icons or artwork.
+  strings on a stage; effects as columns), in the family's silk style: smoked glass on near-black graphite, hairlines that
+  fade at the ends, native menus.
+- **Two hues** (`Source/ui/Style.*`): warm white (`style::controlColour()`) is what you set and the voice you hear, purple
+  (`style::liveColour()`) is what the plug-in does to it (correction, reduction, harmonies, effects). Pairs of harmonies are
+  shades of the two (`style::pairColour`). `Theme::danger` is for clipping only; no other colours.
+- Few control types: one value field (`FillSlider`: fill, a bright line below it, fine threads that never cross the number), one
+  quiet value (`InlineValue`), one knob (`makeKnob`: dark face, open outline, an arc from its start or centre), pills, slide
+  switches, choices with the three shortening lines (`style::paintUnderline`), one label style in sentence case
+  (`style::paintLabel`), one card grid (`ModuleDetail`, also used by the harmonies). Rarely needed controls sit behind More,
+  locks and copy buttons appear on hover. Everything is drawn by us. No third-party names, presets, icons or artwork.
+- A frame of the whole window stays under 10 ms at 2x (the "editor" test measures it). Soft shadows and gradients are what
+  costs: `style::paintCard` draws a card's glass once per size into the image cache, do the same for other static gradients.
 - Parameters: `Source/Params.*` (IDs are permanent, never rename them). `lockParameters()` lists what each lock keeps out
   of presets (the locks are a uiState property; `defaultLocks` are closed at first); `getSessionParameters()` (de-esser
   Listen, Bypass) never comes from presets or A/B. The Shape analysis is part of the state.
@@ -45,7 +51,7 @@ Plugin-specific notes:
   live pictures), `Harmonies`, `Effects`, `Controls` (the few control types), `Presets` (browser over the header's preset name), `Strip` (multi-view).
   `PeakTap::read()` empties the tap, so each has exactly one reader.
 - Verify: `StVoxPluginTests [names]` (transparency, tune, tracking, octaves, harmonies, gate, shape, deesser, eq, compressor,
-  order, stereo, saturation, effects, doubler, limiter, stress, session, presets, browser, ui, cpu), `--snapshot <dir> [filters]` (look at the PNGs; `--snapshot docs docs_`
+  order, stereo, saturation, effects, doubler, limiter, stress, session, presets, browser, ui, editor, cpu), `--snapshot <dir> [filters]` (look at the PNGs; `--snapshot docs docs_`
   renews the pictures in `docs/`, then scale them to 1600 px), `auval -v aufx Stvx StAu`, `auval -v aumf Stvx StAu`.
   `--render in.wav out.wav [id=value ...]` renders a file latency-compensated, `--voice out.wav` writes the synthetic singer.
 - The tests sing with a synthetic voice (`tests/Voice.h`). Check changes to Tune and the harmonies on real vocals too.

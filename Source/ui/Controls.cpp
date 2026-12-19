@@ -111,7 +111,7 @@ void DragControl::showEntry()
     auto& ed = *entry;
     addAndMakeVisible (ed);
     ed.setBounds (entryArea());
-    ed.setJustification (juce::Justification::centredLeft);
+    ed.setJustification (entryJustification());
     ed.setFont (st::fonts::semibold (12.5f));
     ed.setIndents (6, 0);
     ed.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
