@@ -3,6 +3,7 @@
 #include "PluginEditor.h"
 #include "ui/Strip.h"
 #include "Voice.h"
+#include <st_shell/testing/st_gestures.h>
 
 int runSnapshots (int argc, char** argv);
 
@@ -14,6 +15,20 @@ void setParam (StVoxProcessor& p, const juce::String& id, float plain)
 {
     auto& prm = p.param (id);
     prm.setValueNotifyingHost (prm.convertTo0to1 (plain));
+}
+
+/** Opens the text field of every `nth` value below a component (what a double-click does). */
+void typeValues (juce::Component& c, int& count, int nth)
+{
+    if (! c.isVisible()) return;
+    const bool value = dynamic_cast<DragControl*> (&c) != nullptr || dynamic_cast<st::Knob*> (&c) != nullptr || dynamic_cast<st::NumberBox*> (&c) != nullptr;
+    if (value && count++ % nth == 0)
+    {
+        auto p = c.getLocalBounds().toFloat().getCentre();
+        if (auto* k = dynamic_cast<st::Knob*> (&c)) p = k->getDialBounds().getCentre();
+        st::testing::doubleClick (c, p);
+    }
+    for (auto* child : juce::Array<juce::Component*> (c.getChildren())) typeValues (*child, count, nth);
 }
 
 /** A synthetic singer, streamed block by block in a loop. */
@@ -209,6 +224,14 @@ struct SnapshotApp : juce::JUCEApplicationBase
         add ({ [=] { preset ("Octave Bed"); }, "31_presets_search", 1.0f, Section::harmonies, Module::tune, [] (StVoxEditor& e) { e.openPresets(); e.getPresetBrowser()->setSearch ("oct"); } });
         add ({ [=, this] { chain(); second = std::make_unique<StVoxProcessor>(); }, "32_two_instances", 1.0f, Section::correction, Module::shape, [] (StVoxEditor& e) { e.getUtility().reveal(); } });
         add ({ chain, "26_multiview", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { e.openMultiView(); } });
+        add ({ chain, "33_typing", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { int n = 0; typeValues (e, n, 1); } });
+        add ({ [=] { wet(); }, "34_typing_effects", 1.0f, Section::effects, Module::tune, [] (StVoxEditor& e) { int n = 0; typeValues (e.getContent(), n, 2); } });
+        add ({ [=, &p] { wet(); setParam (p, ids::inputGain, 15.0f); setParam (p, ids::limiter, -6.0f); setParam (p, ids::outputGain, 9.0f); setParam (p, ids::monitoring, 0.0f);
+                         setParam (p, ids::root, 8.0f); setParam (p, ids::scale, 3.0f); setParam (p, ids::harmoniesOn, 0.0f); }, "35_loud", 1.0f, Section::effects });
+        add ({ [=] { wet(); }, "36_small_effects", 0.75f, Section::effects });
+        add ({ chain, "37_undo_history", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { e.getHeader().showUndoHistory(); } });
+        add ({ chain, "38_save_prompt", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { st::TextPrompt::show (e.getContent(), "Save preset", "My Voice", "Save", [] (const juce::String&) {}); } });
+        add ({ chain, "39_bypassed_multiview", 1.0f, Section::correction, Module::tune, [&p] (StVoxEditor& e) { e.openMultiView(); setParam (p, ids::bypass, 1.0f); setParam (p, ids::effectsOn, 0.0f); } });
         // the pictures in docs/: --snapshot docs docs_
         add ({ [=, &p] { preset ("Polished Pop"); p.startShapeAnalysis(); }, "docs_screenshot", 1.0f, Section::correction, Module::tune });
         add ({ [=] { preset ("Full Triad"); }, "docs_harmonies", 1.0f, Section::harmonies });

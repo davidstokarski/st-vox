@@ -28,7 +28,7 @@ private:
     StVoxProcessor& proc;
     std::array<std::unique_ptr<PowerButton>, 3> power;
     Section selected = Section::correction;
-    st::Animated light;                         // position of the light under the open section
+    st::Animated light;                         // place of the lines under the open section
     int hover = -1, lastState = -1;
     juce::Rectangle<float> tab (int) const;
     int tabAt (juce::Point<float>) const;
@@ -36,7 +36,7 @@ private:
     static juce::String switchId (int);
 };
 
-/** Upright level or gain reduction meter with a small scale. */
+/** Upright level meter (two thin bars with their held peaks) or gain reduction meter with a small scale. */
 class UprightMeter : public juce::Component
 {
 public:
@@ -48,8 +48,26 @@ public:
 
 private:
     const Kind kind;
+    struct Held { float db = -100.0f, age = 0.0f; bool update (float now, float dt); };
     Ballistics a, b;
+    Held peakA, peakB;
     float reduction = 0.0f;
+};
+
+/** Key and scale: the shell's menu control as a dark pill. */
+class KeyPill : public st::Dropdown
+{
+public:
+    using st::Dropdown::Dropdown;
+    void paint (juce::Graphics&) override;
+};
+
+/** The reference pitch, as plain text. */
+class ReferencePitch : public st::NumberBox
+{
+public:
+    using st::NumberBox::NumberBox;
+    void paint (juce::Graphics&) override;
 };
 
 /** Everything that belongs to the singer and the song rather than to the sound, in one row under the header: input, input
@@ -76,8 +94,8 @@ private:
     std::unique_ptr<st::Knob> input, ceiling, output;
     UprightMeter inMeter { UprightMeter::Kind::level }, outMeter { UprightMeter::Kind::level }, limitMeter { UprightMeter::Kind::reduction };
     SlideSwitch mode, monitoring;
-    st::NumberBox reference;
-    st::Dropdown root, scale;
+    ReferencePitch reference;
+    KeyPill root, scale;
     st::IconButton keys { st::icons::Icon::pencil, "Edit the notes of the scale" };
     TogglePill limiterOn;
     std::array<std::unique_ptr<LockButton>, 6> locks;
@@ -92,6 +110,14 @@ private:
     void showTools();
 };
 
+/** Bypass in the footer: quiet text, lit with a small light in front while the plug-in is bypassed. */
+class BypassText : public st::ToggleChip
+{
+public:
+    using st::ToggleChip::ToggleChip;
+    void paint (juce::Graphics&) override;
+};
+
 /** Slim tray at the bottom: bypass, and what the host tells and is told. */
 class StatusBar : public juce::Component, private juce::Timer
 {
@@ -103,8 +129,8 @@ public:
 
 private:
     StVoxProcessor& proc;
-    st::ToggleChip bypass;
-    juce::String left, right;
+    BypassText bypass;
+    juce::String routing, latency, tempo;                   // "Mixing", "69.6 ms latency", "120.0 BPM"
     void timerCallback() override;
 };
 

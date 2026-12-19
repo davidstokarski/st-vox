@@ -12,6 +12,9 @@ void applyTheme();
 /** The window backdrop: graphite, lighter under the header, near-black towards the footer. */
 void paintBackdrop (juce::Graphics&, juce::Rectangle<float> area);
 
+/** The quiet dark strip behind the header. */
+void paintHeader (juce::Graphics&, juce::Rectangle<float> area);
+
 /** Footer tray: flat, with a hairline on top. */
 void paintTray (juce::Graphics&, juce::Rectangle<float> area);
 
