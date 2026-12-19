@@ -35,16 +35,65 @@ void toggleScaleNote (StVoxProcessor& p, int pitchClass)
     set (ids::scale, (float) (int) Scale::custom);
 }
 
+namespace
+{
+    /** The shell's knob with its gestures, menu and typing, drawn as a plain face without modulation. */
+    struct VoxKnob : st::Knob
+    {
+        VoxKnob (juce::RangedAudioParameter& p, juce::UndoManager* u, const juce::String& name, juce::Colour c, bool twoWay)
+            : st::Knob (p, u, name), ink (c), bipolar (twoWay) {}
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto& t = st::Theme::get();
+            const auto dial = getDialBounds();
+            const auto c = dial.getCentre();
+            const float r = dial.getWidth() * 0.5f - 4.4f, unit = r / 18.6f;
+            const bool hot = isShowingValue() && isEnabled();
+            constexpr float end = juce::MathConstants<float>::pi * 140.0f / 180.0f;
+            auto arc = [&] (float radius, float a, float b, float width)
+            {
+                juce::Path p;
+                p.addCentredArc (c.x, c.y, radius, radius, 0.0f, juce::jmin (a, b), juce::jmax (a, b), true);
+                g.strokePath (p, juce::PathStrokeType (width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            };
+            const auto box = juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (c);
+            juce::Path face;
+            face.addEllipse (box);
+            style::fillFace (g, face, box, hot ? 0.05f : 0.0f);
+            g.setColour (t.silkOutline.brighter (hot ? 0.25f : 0.0f));
+            arc (r, -end, end, 1.0f);
+
+            g.setColour (isEnabled() ? ink : t.textFaint);
+            const float angle = end * (2.0f * normValue - 1.0f), from = bipolar ? 0.0f : -end, at = r - 3.8f * unit;
+            if (bipolar && std::abs (normValue - param.convertTo0to1 (0.0f)) < 0.004f)
+                g.drawLine (juce::Line<float> (c.getPointOnCircumference (r - 6.9f * unit, 0.0f), c.getPointOnCircumference (r - 2.75f * unit, 0.0f)), 1.9f);
+            else if (! bipolar && normValue < 0.005f) g.fillEllipse (juce::Rectangle<float> (2.8f, 2.8f).withCentre (c.getPointOnCircumference (at, -end)));
+            else arc (at, from, angle, 2.2f);
+
+            if (getNumChildComponents() > 0) return;          // a value is being typed
+            const auto caption = getLocalBounds().toFloat().withTop (dial.getBottom());
+            g.setFont (st::fonts::semibold (12.0f));
+            g.setColour (isEnabled() ? t.text : t.textFaint);
+            g.drawText (param.getCurrentValueAsText(), caption, juce::Justification::centred, false);
+        }
+
+        juce::Colour ink;
+        bool bipolar;
+    };
+}
+
 std::unique_ptr<st::Knob> makeKnob (StVoxProcessor& p, const juce::String& id, const juce::String& label, const juce::String& tooltip,
                                     juce::Colour colour, st::Knob::Size size, st::Knob::Look look)
 {
-    auto k = std::make_unique<st::Knob> (p.param (id), &p.undoManager, label);
+    const auto range = p.param (id).getNormalisableRange();
+    const bool twoWay = std::abs (range.start + range.end) < 0.01f;
+    auto k = std::make_unique<VoxKnob> (p.param (id), &p.undoManager, label, colour, twoWay);
     k->setSize (size);
     k->setLook (look);
     k->setColour (colour);
     k->setTooltip (tooltip);
-    const auto range = p.param (id).getNormalisableRange();
-    if (std::abs (range.start + range.end) < 0.01f) k->setBipolar (true);
+    k->setBipolar (twoWay);
     return k;
 }
 
@@ -59,14 +108,8 @@ void PowerButton::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
     const bool on = normValue >= 0.5f, hover = isMouseOver();
-    const auto r = getLocalBounds().toFloat().withSizeKeepingCentre (15.0f, 15.0f);
-    if (on)
-    {
-        const auto c = r.getCentre();
-        g.setGradientFill (juce::ColourGradient (colour.withAlpha (0.28f), c.x, c.y, colour.withAlpha (0.0f), c.x + 11.0f, c.y, true));
-        g.fillEllipse (r.expanded (4.0f));
-    }
-    st::icons::draw (g, st::icons::Icon::power, r, on ? colour : (hover ? t.textDim : t.textFaint), 1.9f);
+    const auto r = getLocalBounds().toFloat().withSizeKeepingCentre (14.0f, 14.0f);
+    st::icons::draw (g, st::icons::Icon::power, r, on ? colour.interpolatedWith (juce::Colours::white, hover ? 0.5f : 0.0f) : (hover ? t.text : t.textFaint), 1.6f);
 }
 
 void PowerButton::mouseUp (const juce::MouseEvent& e)

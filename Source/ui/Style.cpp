@@ -101,9 +101,41 @@ void paintWell (juce::Graphics& g, juce::Rectangle<float> box, float radius)
 void paintLabel (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r, juce::Justification just, bool bright)
 {
     const auto& t = st::Theme::get();
-    g.setFont (st::fonts::semibold (9.4f));
+    g.setFont (st::fonts::semibold (11.2f));
     g.setColour (bright ? t.text : t.textDim);
     g.drawText (text, r, just, false);
+}
+
+void paintChevron (juce::Graphics& g, juce::Point<float> c, juce::Colour colour, float width)
+{
+    const float w = width * 0.5f;
+    juce::Path p;
+    p.startNewSubPath (c.x - w, c.y - w * 0.5f);
+    p.lineTo (c.x, c.y + w * 0.5f);
+    p.lineTo (c.x + w, c.y - w * 0.5f);
+    g.setColour (colour);
+    g.strokePath (p, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+void paintUnderline (juce::Graphics& g, float x, float y, float half, float step, int lines, juce::Colour colour, float thickness)
+{
+    static constexpr float alpha[] = { 1.0f, 0.45f, 0.2f };
+    const float pitch = step * 0.43f;
+    for (int i = 0; i < juce::jmin (3, lines); ++i)
+    {
+        const float w = half - step * (float) i, h = i == 0 ? thickness : juce::jmin (thickness, 1.1f);
+        g.setColour (colour.withMultipliedAlpha (alpha[i]));
+        g.fillRoundedRectangle (juce::Rectangle<float> (2.0f * w, h).withCentre ({ x, y + pitch * (float) i }), h * 0.5f);
+    }
+}
+
+void fillFace (juce::Graphics& g, const juce::Path& shape, juce::Rectangle<float> box, float lift)
+{
+    const auto& t = st::Theme::get();
+    const auto light = juce::Colours::white.withAlpha (lift);
+    g.setGradientFill (juce::ColourGradient (t.silkFaceTop.withAlpha (0.98f).overlaidWith (light), 0.0f, box.getY(),
+                                             t.silkFace.withAlpha (0.98f).overlaidWith (light), 0.0f, box.getBottom(), false));
+    g.fillPath (shape);
 }
 
 } // namespace stvox::style

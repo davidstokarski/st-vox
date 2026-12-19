@@ -18,6 +18,8 @@ public:
     void setColour (juce::Colour c) { colour = c; repaint(); }
     void setLabel (const juce::String& l) { label = l; repaint(); }
     bool isDragging() const noexcept { return dragging; }
+    /** A value is being typed over this control. */
+    bool isTyping() const noexcept { return entry != nullptr; }
 
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
@@ -51,8 +53,9 @@ private:
     void showEntry();
 };
 
-/** The control of ST Vox: a horizontal bar that fills with its value. The name sits above, the value inside on the left
-    with its unit in grey, a thin line underneath runs the whole width and is lit as far as the value goes. */
+/** The control of ST Vox: a field of dark glass that fills with its value. The name sits above, the value inside on the
+    left with its unit in grey. The filled part is faintly lit, carries three threads and ends in a clear line along the
+    bottom; a two-way value fills from the middle and shows a short mark there while it is 0. */
 class FillSlider : public DragControl
 {
 public:
@@ -80,13 +83,14 @@ private:
 };
 
 //==============================================================================
-/** On / off as a small slide: light when on, dark when off. An optional name follows on the right. */
+/** On / off as a small slide: lit in its colour when on, dark when off. An optional name follows on the right. */
 class TogglePill : public st::ParameterControl
 {
 public:
     static constexpr int pillWidth = 27, pillHeight = 15;
     TogglePill (StVoxProcessor&, const juce::String& id, const juce::String& label = {}, const juce::String& tooltip = {});
     void setLabelLeft (bool b) { left = b; repaint(); }
+    void setColour (juce::Colour c) { colour = c; repaint(); }
     bool on() const noexcept { return normValue >= 0.5f; }
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
@@ -94,10 +98,11 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
 
     /** The slide on its own, for rows that draw themselves. */
-    static void paintPill (juce::Graphics&, juce::Rectangle<float>, bool on, bool over);
+    static void paintPill (juce::Graphics&, juce::Rectangle<float>, bool on, bool over, juce::Colour = style::controlColour());
 
 private:
     juce::String label;
+    juce::Colour colour = style::controlColour();
     bool left = false;
 };
 
@@ -127,10 +132,15 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
     void mouseDown (const juce::MouseEvent&) override;
+    void setColour (juce::Colour c) { colour = c; repaint(); }
+
+    /** The bar with its choices on its own, for components that draw themselves. `hover` = -1: none under the mouse. */
+    static void paintBar (juce::Graphics&, juce::Rectangle<float>, const juce::StringArray& names, int chosen, int hover, juce::Colour = style::controlColour());
 
 private:
     juce::String label;
     juce::StringArray names;
+    juce::Colour colour = style::controlColour();
     int hover = -1;
     juce::Rectangle<float> bar() const { return getLocalBounds().toFloat().removeFromBottom ((float) FillSlider::barHeight); }
     juce::Rectangle<float> cell (int) const;

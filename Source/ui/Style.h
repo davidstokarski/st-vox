@@ -24,6 +24,15 @@ void paintWell (juce::Graphics&, juce::Rectangle<float> box, float radius = 9.6f
 /** The one label style: small semibold text in sentence case above a control, in a card's corner, in front of a value. */
 void paintLabel (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Justification = juce::Justification::centredLeft, bool bright = false);
 
+/** The little open arrow of a menu. */
+void paintChevron (juce::Graphics&, juce::Point<float> centre, juce::Colour, float width = 6.9f);
+
+/** The mark under a chosen icon: one line, and one to two shorter, fainter ones below it. `y` is the upper line. */
+void paintUnderline (juce::Graphics&, float centreX, float y, float halfWidth, float step, int lines, juce::Colour, float thickness);
+
+/** The dark face of knobs and switch caps, lighter at the top. */
+void fillFace (juce::Graphics&, const juce::Path&, juce::Rectangle<float> box, float lift = 0.0f);
+
 /** Everything you set: fills, underlines, switches, knob arcs, curves of a setting. */
 juce::Colour controlColour();
 

@@ -16,6 +16,8 @@ void setParams (StVoxProcessor&, const juce::String& undoName, std::initializer_
 /** Switches a note of the scale on or off. Editing a factory scale turns it into the custom one first. The last note stays. */
 void toggleScaleNote (StVoxProcessor&, int pitchClass);
 
+/** The knob of ST Vox: a dark face with a thin open outline and the value as an arc inside it. A two-way value at 0 shows
+    one short mark at the top instead. The value itself stands below. */
 std::unique_ptr<st::Knob> makeKnob (StVoxProcessor&, const juce::String& id, const juce::String& label, const juce::String& tooltip,
                                     juce::Colour, st::Knob::Size = st::Knob::Size::small, st::Knob::Look = st::Knob::Look::classic);
 
