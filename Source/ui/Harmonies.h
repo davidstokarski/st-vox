@@ -1,11 +1,13 @@
 #pragma once
 #include "Correction.h"
+#include "Effects.h"
 
 namespace stvox
 {
 
-/** The stage: the lead as a lit column in the middle, the eight voices as strings that swing while they sound. Left-right
-    is pan, the length of a string its level. The head of a string says what the voice sings. */
+/** The stage: the lead in the middle, the eight voices beside it as strings of a few nested threads that swing while they
+    sound. Left-right is pan, the length of a string its level, which the arc round its head repeats. The head says what
+    the voice sings. Only the strips of what moved are painted again; what stands still behind them is in paintFloor. */
 class HarmonyStage : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -14,7 +16,7 @@ public:
 
     /** The voice the card below shows. */
     std::function<void (int voice)> onSelect;
-    void setSelected (int voice) { selected = voice; repaint(); }
+    void setSelected (int voice) { selected = voice; }
 
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
@@ -24,6 +26,12 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
 
+    /** What never moves behind the stage: the graphite, the rings around the lead and the floor. */
+    static void paintFloor (juce::Graphics&, juce::Rectangle<float>);
+    /** Where the voices can stand, and the line their strings are tied to. */
+    static juce::Rectangle<float> fieldOf (juce::Rectangle<float> stage) { return stage.withTrimmedTop (62.0f).withTrimmedBottom (64.0f).reduced (64.0f, 0.0f); }
+    static float groundOf (juce::Rectangle<float> stage) { return stage.getBottom() - 18.0f; }
+
 private:
     StVoxProcessor& proc;
     static constexpr int lead = 100;
@@ -32,16 +40,52 @@ private:
     juce::Point<float> grab;
     struct Edit { std::unique_ptr<juce::ParameterAttachment> pan, level; };
     std::array<Edit, 2> edits;                                   // the voice and its linked partner
-    std::array<Ballistics, limits::numVoices> levels;
-    std::array<juce::Point<float>, limits::numVoices> shown;     // heads glide to their place
-    std::array<float, limits::numVoices> noteShown {};
-    Ballistics leadLevel;
-    juce::Point<float> leadShown;
     bool placed = false;
     double time = 0.0;
 
-    juce::Rectangle<float> field() const { return getLocalBounds().toFloat().withTrimmedTop (62.0f).withTrimmedBottom (64.0f).reduced (64.0f, 0.0f); }
-    float ground() const { return (float) getHeight() - 18.0f; }
+    /** What a voice (or the lead) looks like in this frame; it is painted again only when that changes. */
+    struct Look
+    {
+        juce::Point<float> at;               // the head: glides to its place
+        float level = 0.0f, arc = 0.0f, on = 0.0f, chosen = 0.0f, over = 0.0f, alpha = 1.0f;
+        juce::String text;
+        bool operator== (const Look& o) const
+        {
+            return at == o.at && juce::exactlyEqual (level, o.level) && juce::exactlyEqual (arc, o.arc) && juce::exactlyEqual (on, o.on) && juce::exactlyEqual (chosen, o.chosen)
+                && juce::exactlyEqual (over, o.over) && juce::exactlyEqual (alpha, o.alpha) && text == o.text;
+        }
+    };
+    struct Item
+    {
+        Look look;
+        Ballistics meter;
+        st::Animated level, on, chosen, over, alpha;
+        float note = 0.0f;
+        /** Takes over place, level setting and text, eases the rest towards its targets. True = paint it again. */
+        bool update (double dt, bool jump, juce::Point<float> at, float arc, const juce::String& text);
+    };
+    std::array<Item, limits::numVoices> voices;
+    Item main;
+
+    /** A line of text on a small dark pill that fades in and out. */
+    struct Tag
+    {
+        juce::String text;
+        juce::Rectangle<float> box;
+        st::Animated alpha;
+    };
+    Tag hint, message;
+    juce::Rectangle<int> strip (const Look&, bool isLead) const;
+    void show (Tag&, const juce::String& text, juce::Rectangle<float> box, double dt);
+    void paintTag (juce::Graphics&, const Tag&, const juce::Font&, juce::Colour) const;
+    juce::String hintText (int item) const;
+    juce::String messageText() const;
+
+    std::array<juce::Image, limits::numPairs + 1> glows;         // soft light along a string: the pairs, then the lead
+    void paintGlow (juce::Graphics&, int which, juce::Point<float> head, float alpha) const;
+
+    juce::Rectangle<float> field() const { return fieldOf (getLocalBounds().toFloat()); }
+    float ground() const { return groundOf (getLocalBounds().toFloat()); }
     juce::Point<float> positionOf (int voice) const;
     juce::Point<float> leadPosition() const;
     int itemAt (juce::Point<float>) const;
@@ -49,9 +93,8 @@ private:
     void switchVoice (int voice, bool on);
     void showMenu (int item);
     void resetItem (int item);
-    void paintStage (juce::Graphics&) const;
-    void paintVoice (juce::Graphics&, int voice, float life, bool midi) const;
-    void paintLead (juce::Graphics&, float life) const;
+    void paintVoice (juce::Graphics&, int voice) const;
+    void paintLead (juce::Graphics&) const;
 };
 
 //==============================================================================
@@ -95,7 +138,13 @@ private:
     StVoxProcessor& proc;
     const int pair;
     const juce::Colour colour;
-    st::IconButton solo;
+    struct SoloButton : st::IconButton
+    {
+        SoloButton (const juce::String& tooltip, juce::Colour c) : IconButton (st::icons::Icon::headphones, tooltip), lit (c) {}
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+        juce::Colour lit;
+    };
+    SoloButton solo;
     bool on = false, selected = false;
     juce::String text;
     juce::Rectangle<float> pill() const { return juce::Rectangle<float> ((float) TogglePill::pillWidth, (float) TogglePill::pillHeight).withCentre ({ 21.0f, (float) getHeight() * 0.5f }); }
@@ -106,10 +155,14 @@ class GridCard : public juce::Component
 {
 public:
     static constexpr int pad = 8, inset = 11, gap = 12;
-    explicit GridCard (StVoxProcessor& p) : proc (p) {}
+    static constexpr float radius = 13.75f;
+    explicit GridCard (StVoxProcessor& p) : proc (p) { addAndMakeVisible (back); }
+    void resized() override { back.setBounds (getLocalBounds()); }
 
 protected:
     StVoxProcessor& proc;
+    StaticLayer back { [this] (juce::Graphics& g, juce::Rectangle<float>) { paintBack (g); } };
+    virtual void paintBack (juce::Graphics&) const = 0;
     juce::Rectangle<int> cell (int col, int row) const;
     void paintFrame (juce::Graphics&, const juce::String& title, float alpha = 1.0f, int indent = 0) const;
 };
@@ -123,15 +176,16 @@ public:
     int getVoice() const noexcept { return voice; }
     std::function<void (int voice)> onSide;
     void tick();
-    void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
+    void paintBack (juce::Graphics&) const override;
     /** Both, left or right. Choosing a side unlinks the pair, Both links it again. */
     struct SideRow : juce::Component, juce::SettableTooltipClient
     {
         std::function<void (int)> onClick;
         int chosen = 0, hover = -1;
+        juce::Colour colour;
         juce::Rectangle<float> cell (int) const;
         void paint (juce::Graphics&) override;
         void mouseMove (const juce::MouseEvent&) override;
@@ -154,10 +208,10 @@ class SettingsCard : public GridCard
 public:
     explicit SettingsCard (StVoxProcessor&);
     void tick (double dt);
-    void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
+    void paintBack (juce::Graphics& g) const override { paintFrame (g, "All voices"); }
     LockButton lock;
     FillSlider pitch, time, lowCut, highCut, voices, width;
     TogglePill snap, mute;
@@ -171,23 +225,22 @@ public:
     explicit HarmoniesView (StVoxProcessor&);
     void tick (double dt);
     void shown (bool);
-    void paint (juce::Graphics&) override;
-    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void showVoicingMenu() { voicing.showMenu(); }
     void selectVoice (int);
 
 private:
     StVoxProcessor& proc;
+    StaticLayer floor { HarmonyStage::paintFloor, true };
     HarmonyStage stage;
     VoicingBox voicing;
     std::vector<std::unique_ptr<PairLine>> lines;
     PairCard card;
     SettingsCard settings;
+    StaticLayer list;                   // the card behind the lines of the pairs
     TogglePill midi, hold, unison;
     st::Segmented voices;
     st::NumberBox spread;
-    juce::Rectangle<int> list, screen;
     bool midiShown = false, unisonShown = false;
     void update (bool force);
 };
