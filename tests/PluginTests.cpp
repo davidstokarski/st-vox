@@ -1504,10 +1504,12 @@ static void testStripText()
 static void testGestures()
 {
     int tried = 0, values = 0;
+    bool spread = false;
     for (int section = 0; section < 3; ++section)
         for (int module = 0; module < (section == 0 ? (int) style::Module::count : 1); ++module)
         {
             Window w (section, module);
+            if (section == 1) { setParam (*w.p, ids::midiOn, 1.0f); setParam (*w.p, ids::midiUnison, 1.0f); }   // shows Spread too
             w.play (0.1);
             if (section + module == 0) tried += st::testing::checkGestures (*w.ed, [] (bool ok, const juce::String& what) { check (ok, what); });
             everyChild<DragControl> (*w.ed, [&] (DragControl& c)
@@ -1515,6 +1517,7 @@ static void testGestures()
                 if (! c.isEnabled() || ! c.isVisible() || c.getWidth() < 10 || c.getParentComponent() == nullptr || ! c.getParentComponent()->isVisible()) return;
                 ++values;
                 auto& prm = c.getParameter();
+                spread = spread || prm.getParameterID() == ids::midiSpread;
                 const auto at = c.getLocalBounds().toFloat().withTrimmedTop ((float) c.getHeight() * 0.5f).getCentre();
                 st::testing::checkGesturesAt (c, at, prm, [] (bool ok, const juce::String& what) { check (ok, what); });
                 const float before = prm.getValue(), def = prm.getDefaultValue();
@@ -1525,7 +1528,8 @@ static void testGestures()
             });
             settle (0.02);
         }
-    check (tried == 5, "three knobs, the reference pitch and the spread of the harmonies, found " + juce::String (tried));
+    check (tried == 4, "three knobs and the reference pitch, found " + juce::String (tried));
+    check (spread, "Spread of the harmonies is among the values");
     check (values > 40, "only " + juce::String (values) + " values found");
     std::cout << "  " << tried << " knobs and number boxes, " << values << " values in the sections: typing and resetting work\n";
 }

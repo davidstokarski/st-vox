@@ -908,7 +908,8 @@ HarmoniesView::HarmoniesView (StVoxProcessor& p)
       midi (p, ids::midiOn, "MIDI", "MIDI: the voices sing the notes you play instead of intervals. Send MIDI to ST Vox from your DAW."),
       hold (p, ids::midiHold, "Hold", "Hold: the last chord keeps singing after you let go"),
       unison (p, ids::midiUnison, "Unison", "Unison: several voices per note, thicker; fewer different notes"),
-      voices (p.param (ids::midiVoices), &p.undoManager), spread (p.param (ids::midiSpread), &p.undoManager, "Spread")
+      voices (p, ids::midiVoices, {}, { "2", "4", "8" }, "Voices per note"),
+      spread (p, ids::midiSpread, "Spread", "Spread: how far the unison voices are detuned against each other")
 {
     addAndMakeVisible (floor);
     addAndMakeVisible (stage);
@@ -922,9 +923,6 @@ HarmoniesView::HarmoniesView (StVoxProcessor& p)
         lines.back()->onSelect = [this, i] { if (card.getVoice() / 2 != i) selectVoice (i * 2); };
         addAndMakeVisible (*lines.back());
     }
-    voices.setTooltip ("Voices per note");
-    voices.setAccent (style::controlColour());
-    spread.setTooltip ("Spread: how far the unison voices are detuned against each other");
     addAndMakeVisible (midi);
     for (juce::Component* c : { (juce::Component*) &hold, (juce::Component*) &unison, (juce::Component*) &voices, (juce::Component*) &spread }) addChildComponent (c);
     stage.onSelect = [this] (int v) { selectVoice (v); };
@@ -993,9 +991,9 @@ void HarmoniesView::resized()
     auto left = juce::Rectangle<int> (18, 13, 340, 26);
     unison.setBounds (left.removeFromLeft (82));
     left.removeFromLeft (6);
-    voices.setBounds (left.removeFromLeft (104));
+    voices.setBounds (left.removeFromLeft (104).withHeight (FillSlider::barHeight));
     left.removeFromLeft (8);
-    spread.setBounds (left.removeFromLeft (110));
+    spread.setBounds (left.removeFromLeft (110).withHeight (FillSlider::barHeight));
 }
 
 } // namespace stvox

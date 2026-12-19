@@ -93,8 +93,8 @@ StVoxProcessor::StVoxProcessor()
 {
     refs.bind (apvts);
     registerFactoryPresets (presets);
-    style::applyTheme();                         // neutral graphite with a rose accent
-    st::Knob::setDoubleClickEntersValue (true);  // Pro-style: double-click types a value, Cmd-click resets
+    style::applyTheme();                         // the family's graphite, warm white and purple
+    st::Knob::setDoubleClickEntersValue (true);  // double-click types a value, Cmd-click resets
     ab.keepParameters = getSessionParameters();
     ab.keepParameters.addArray (lockParameters (Lock::inputMode));
     ab.keepParameters.addArray (lockParameters (Lock::monitoring));

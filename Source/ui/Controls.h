@@ -103,6 +103,19 @@ private:
     juce::Justification entryJustification() const override { return juce::Justification::centredRight; }
 };
 
+/** A value in a rounded bar of its own, name and value inside: for the rows above a display. */
+class PillValue : public DragControl
+{
+public:
+    using DragControl::DragControl;
+    void paint (juce::Graphics&) override;
+
+private:
+    juce::Point<float> travel() const override { return { 170.0f, 170.0f }; }
+    juce::Rectangle<int> entryArea() const override { return getLocalBounds().removeFromRight (58).reduced (4, 3); }
+    juce::Justification entryJustification() const override { return juce::Justification::centredRight; }
+};
+
 //==============================================================================
 /** On / off as a small slide: lit in its colour when on, dark when off. An optional name follows on the right. */
 class TogglePill : public st::ParameterControl

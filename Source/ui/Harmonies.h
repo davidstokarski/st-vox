@@ -239,8 +239,8 @@ private:
     SettingsCard settings;
     StaticLayer list;                   // the card behind the lines of the pairs
     TogglePill midi, hold, unison;
-    st::Segmented voices;
-    st::NumberBox spread;
+    ChoiceRow voices;
+    PillValue spread;
     bool midiShown = false, unisonShown = false;
     void update (bool force);
 };

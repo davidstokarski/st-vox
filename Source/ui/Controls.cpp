@@ -287,6 +287,18 @@ void InlineValue::paint (juce::Graphics& g)
     g.fillRect (line.withX (r.getX() + juce::jmin (from, to)).withWidth (std::abs (to - from)));
 }
 
+void PillValue::paint (juce::Graphics& g)
+{
+    const auto& t = st::Theme::get();
+    const bool active = (isMouseOver() || dragging) && isEnabled();
+    const auto r = getLocalBounds().toFloat();
+    paintFieldBack (g, r, r.getHeight() * 0.5f);
+    paintFieldEdge (g, r, active, dragging, r.getHeight() * 0.5f);
+    style::paintLabel (g, label, r.withTrimmedLeft (12.0f), juce::Justification::centredLeft, active);
+    if (! isTyping())
+        paintValue (g, valueText(), r.withTrimmedLeft (40.0f).withTrimmedRight (12.0f), juce::Justification::centredRight, isEnabled() ? t.text : t.textFaint, 12.0f);
+}
+
 //==============================================================================
 TogglePill::TogglePill (StVoxProcessor& p, const juce::String& id, const juce::String& name, const juce::String& tooltip)
     : ParameterControl (p.param (id), &p.undoManager), label (name)
