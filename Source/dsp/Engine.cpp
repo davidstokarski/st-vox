@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include "Blocks.h"
 
 namespace stvox
 {
@@ -9,12 +10,6 @@ namespace
 {
     constexpr double kTuneMixingMs = 34.0, kTuneTrackingMs = 10.0;
     constexpr double kHarmonyMixingMs = 12.0, kHarmonyTrackingMs = 6.0;
-
-    float peakOf (const float* x, int n) noexcept
-    {
-        const auto r = juce::FloatVectorOperations::findMinAndMax (x, n);
-        return juce::jmax (-r.getStart(), r.getEnd());
-    }
 }
 
 void Engine::prepare (double sampleRate, int maxBlock, const Routing& r)
@@ -131,9 +126,10 @@ void Engine::runModules (float* const* x, int nc, int n, const EngineSettings& s
 
 void Engine::process (float* left, float* right, int n, const EngineSettings& s) noexcept
 {
-    float dryL[64], dryR[64];
-    std::copy_n (left, n, dryL);
-    std::copy_n (right, n, dryR);
+    jassert (n <= kBlock);
+    Row dryL, dryR;
+    std::copy_n (left, n, dryL.v);
+    std::copy_n (right, n, dryR.v);
     dryDelay.processChannel (0, dryL, n);
     dryDelay.processChannel (1, dryR, n);
     dryDelay.advance (n);
@@ -148,14 +144,9 @@ void Engine::process (float* left, float* right, int n, const EngineSettings& s)
         orderNumber = s.order;
         order = ModuleOrder::fromNumber (orderNumber);
     }
-    inputGain.setTarget (dbToGain (s.inputDb));
-    for (int i = 0; i < n; ++i)
-    {
-        const float g = inputGain.getNext();
-        left[i] *= g;
-        right[i] *= g;
-    }
     float* x[2] { left, right };
+    inputGain.setTarget (dbToGain (s.inputDb));
+    applyGain (inputGain, x, 2, n);
     if (inputMeter != nullptr) inputMeter->push (x, 2, n);
 
     // ---- correction ----
@@ -171,9 +162,9 @@ void Engine::process (float* left, float* right, int n, const EngineSettings& s)
 
     // ---- harmonies ----
     const int solo = soloVoices.load (std::memory_order_relaxed);
-    float harmL[64], harmR[64], middle[64];
-    if (mono) std::copy_n (left, n, right);
-    for (int i = 0; i < n; ++i) middle[i] = mono ? left[i] : 0.5f * (left[i] + right[i]);
+    Row harmL, harmR, middle;
+    if (mono) { std::copy_n (left, n, right); std::copy_n (left, n, middle.v); }
+    else for (int i = 0; i < n; ++i) middle[i] = 0.5f * (left[i] + right[i]);
     harmonizer.process (middle, n, tune.outputMarks(), spectralLatency + satLatency, s.harmonies, solo, harmL, harmR);
     leadDelay.processChannel (0, left, n);
     leadDelay.processChannel (1, right, n);
@@ -181,17 +172,21 @@ void Engine::process (float* left, float* right, int n, const EngineSettings& s)
 
     // ---- lead level and effects ----
     leadGain.setTarget (solo != 0 ? 0.0f : s.mainGain);
-    for (int i = 0; i < n; ++i)
-    {
-        const float g = leadGain.getNext();
-        left[i] *= g;
-        right[i] *= g;
-    }
+    applyGain (leadGain, x, 2, n);
     leadPeak.push (juce::jmax (peakOf (left, n), peakOf (right, n)));
 
-    float sumL[64], sumR[64], roomL[64] {}, roomR[64] {};         // room: what the other effects send into the reverb
+    Row sumL, sumR, roomL, roomR;                                 // room: what the other effects send into the reverb
+    std::fill_n (roomL.v, n, 0.0f);
+    std::fill_n (roomR.v, n, 0.0f);
     for (int i = 0; i < n; ++i) { sumL[i] = left[i] + harmL[i]; sumR[i] = right[i] + harmR[i]; }
 
+    auto sendOn = [&] (LinearSmoother& amount, const Row& l, const Row& r)
+    {
+        Row on;
+        amount.fillRamp (on, n);
+        for (int i = 0; i < n; ++i) roomL[i] += on[i] * l[i];
+        for (int i = 0; i < n; ++i) roomR[i] += on[i] * r[i];
+    };
     auto run = [&] (auto& effect, const auto& params, const EngineSettings::Send& send, Mix& mix, Ducker& duck, PeakTap& tap, bool isReverb = false)
     {
         mix.main.setTarget (send.main);
@@ -204,24 +199,22 @@ void Engine::process (float* left, float* right, int n, const EngineSettings& s)
             mix.toReverb.skip (n);
             return;
         }
-        float inL[64], inR[64], outL[64], outR[64];
-        for (int i = 0; i < n; ++i)
+        Row inL, inR, outL, outR, a, b;
+        mix.main.fillRamp (a, n);
+        mix.harmonies.fillRamp (b, n);
+        for (int i = 0; i < n; ++i) inL[i] = a[i] * left[i] + b[i] * harmL[i];
+        for (int i = 0; i < n; ++i) inR[i] = a[i] * right[i] + b[i] * harmR[i];
+        if (isReverb)
         {
-            const float a = mix.main.getNext(), b = mix.harmonies.getNext();
-            inL[i] = a * left[i] + b * harmL[i] + (isReverb ? roomL[i] : 0.0f);
-            inR[i] = a * right[i] + b * harmR[i] + (isReverb ? roomR[i] : 0.0f);
+            juce::FloatVectorOperations::add (inL, roomL, n);
+            juce::FloatVectorOperations::add (inR, roomR, n);
         }
         effect.process (inL, inR, outL, outR, n, params);
         duck.process (left, right, outL, outR, n, send.duck);
         tap.push (juce::jmax (peakOf (outL, n), peakOf (outR, n)));
         juce::FloatVectorOperations::add (sumL, outL, n);
         juce::FloatVectorOperations::add (sumR, outR, n);
-        for (int i = 0; i < n; ++i)
-        {
-            const float on = mix.toReverb.getNext();
-            roomL[i] += on * outL[i];
-            roomR[i] += on * outR[i];
-        }
+        sendOn (mix.toReverb, outL, outR);
     };
     run (delay, s.delay, s.delaySend, delayMix, delayDuck, delayPeak);
     run (modulation, s.mod, s.modSend, modMix, modDuck, modPeak);
@@ -231,17 +224,12 @@ void Engine::process (float* left, float* right, int n, const EngineSettings& s)
         // the takes follow the lead's fader
         auto params = s.doubler;
         params.gain *= solo != 0 ? 0.0f : s.mainGain;
-        float l[64], r[64];
+        Row l, r;
         doubler.process (harmonizer.lead(), harmonizer.leadMarks(), harmonyLatency > 0 ? harmonyLatency : juce::roundToInt (fs * kHarmonyTrackingMs * 0.001), l, r, n, params);
         doublerPeak.push (juce::jmax (peakOf (l, n), peakOf (r, n)));
         juce::FloatVectorOperations::add (sumL, l, n);
         juce::FloatVectorOperations::add (sumR, r, n);
-        for (int i = 0; i < n; ++i)
-        {
-            const float on = doublerToReverb.getNext();
-            roomL[i] += on * l[i];
-            roomR[i] += on * r[i];
-        }
+        sendOn (doublerToReverb, l, r);
     }
     else doublerToReverb.skip (n);
     run (reverb, s.reverb, s.reverbSend, reverbMix, reverbDuck, reverbPeak, true);
@@ -251,14 +239,20 @@ void Engine::process (float* left, float* right, int n, const EngineSettings& s)
     limiter.process (sum, 2, n, s.limiterOn, s.limiterDb);
     outputGain.setTarget (dbToGain (s.outputDb));
     bypass.setTarget (s.bypass ? 1.0f : 0.0f);
-    for (int i = 0; i < n; ++i)
+    Row g, b;
+    outputGain.fillRamp (g, n);
+    bypass.fillRamp (b, n);
+    for (int c = 0; c < 2; ++c)
     {
-        const float g = outputGain.getNext(), b = bypass.getNext();
-        float l = sumL[i] * g, r = sumR[i] * g;
-        if (! std::isfinite (l)) l = 0.0f;
-        if (! std::isfinite (r)) r = 0.0f;
-        left[i]  = l + b * (dryL[i] - l);
-        right[i] = r + b * (dryR[i] - r);
+        const float* wet = sum[c];
+        const float* dry = c == 0 ? dryL : dryR;
+        float* out = x[c];
+        for (int i = 0; i < n; ++i)
+        {
+            const float y = wet[i] * g[i];
+            const float l = std::abs (y) <= std::numeric_limits<float>::max() ? y : 0.0f;       // not finite: silence
+            out[i] = l + b[i] * (dry[i] - l);
+        }
     }
 }
 

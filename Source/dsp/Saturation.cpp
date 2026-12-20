@@ -1,4 +1,5 @@
 #include "Saturation.h"
+#include "Blocks.h"
 
 namespace stvox
 {
@@ -29,6 +30,34 @@ namespace
                 const float y = a >= 1.2f ? 1.0f : a - (a - 0.8f) * (a - 0.8f) / 0.8f;    // short knee, then flat
                 return u < 0.0f ? -y : y;
             }
+        }
+    }
+
+    /** raw (type, x[i]) for a block. */
+    void shapeBlock (SatType type, float* x, int n) noexcept
+    {
+        switch (type)
+        {
+            case SatType::tape:
+                for (int i = 0; i < n; ++i) x[i] = quickTanh (x[i]);
+                break;
+            case SatType::tube:
+            {
+                constexpr float bias = 0.42f;
+                const float t = 0.39693043f;
+                for (int i = 0; i < n; ++i) x[i] = (quickTanh (0.85f * x[i] + bias) - t) / (0.85f * (1.0f - t * t));
+                break;
+            }
+            case SatType::digital:
+            default:
+                for (int i = 0; i < n; ++i)
+                {
+                    const float u = x[i], a = std::abs (u);
+                    const float bent = a - (a - 0.8f) * (a - 0.8f) / 0.8f, y = a >= 1.2f ? 1.0f : bent;
+                    const float over = u < 0.0f ? -y : y;
+                    x[i] = a <= 0.8f ? u : over;
+                }
+                break;
         }
     }
 
@@ -150,34 +179,60 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
         const float g0 = dbToGain (kMaxDriveDb * drive0), g1 = dbToGain (kMaxDriveDb * drive1);
         const float c0 = table.at (type, drive0), c1 = table.at (type, drive1);
 
+        jassert (n <= kBlock);
+        alignas (16) float ramp[kBlock * factor], u[kBlock * factor], low[kBlock * factor], side[kBlock * factor];
+        for (int i = 0; i < total; ++i) ramp[i] = (float) (i + 1) / (float) total;
+        const int tubes = tube0 > 0.0f || tube1 > 0.0f ? (tube1 > 0.0f ? total : total - 1) : 0;            // samples with any of it
+        const int mixed = m0 > 0.0f || m1 > 0.0f ? (m1 > 0.0f ? total : total - 1) : 0;
         for (int c = 0; c < nc; ++c)
         {
             float* d = up.getChannelPointer ((size_t) c);
-            for (int i = 0; i < total; ++i)
+            if (tubes > 0)
             {
-                const float a = (float) (i + 1) / (float) total;
-                float v = d[i];
-                if (const float t = tube0 + a * (tube1 - tube0); t > 0.0f)
+                for (int i = 0; i < tubes; ++i)
                 {
-                    const float push = 1.0f + 3.0f * t;                               // up to +12 dB into the tube
-                    v += t * (dc[(size_t) c].processSample (0, raw (SatType::tube, v * push)) / (1.0f + 1.9f * t) - v);
+                    const float t = tube0 + ramp[i] * (tube1 - tube0);
+                    const float push = 1.0f + 3.0f * t;                                   // up to +12 dB into the tube
+                    u[i] = d[i] * push;
                 }
-                const float m = m0 + a * (m1 - m0);
-                if (m > 0.0f)
+                shapeBlock (SatType::tube, u, tubes);
+                dc[(size_t) c].process (u, tubes, 0);
+                for (int i = 0; i < tubes; ++i)
                 {
-                    const float low = splitting ? split[(size_t) c].processSample (0, v) : 0.0f;
-                    float u = v - low;
-                    const float g = g0 + a * (g1 - g0), k = c0 + a * (c1 - c0);
-                    if (type == SatType::tape)
-                    {
-                        u += 0.7f * emphasis[(size_t) c].processSample (0, u);
-                        u = raw (type, u * g) * k;
-                        u -= (0.7f / 1.7f) * deEmphasis[(size_t) c].processSample (0, u);
-                    }
-                    else u = raw (type, u * g) * k;
-                    v += m * (low + u - v);
+                    const float t = tube0 + ramp[i] * (tube1 - tube0);
+                    d[i] += t * (u[i] / (1.0f + 1.9f * t) - d[i]);
                 }
-                d[i] = v;
+            }
+            if (mixed > 0)
+            {
+                std::copy_n (d, mixed, u);
+                if (splitting)
+                {
+                    std::copy_n (d, mixed, low);
+                    split[(size_t) c].process (low, mixed, 0);
+                    for (int i = 0; i < mixed; ++i) u[i] = d[i] - low[i];
+                }
+                else std::fill_n (low, mixed, 0.0f);
+                if (type == SatType::tape)
+                {
+                    std::copy_n (u, mixed, side);
+                    emphasis[(size_t) c].process (side, mixed, 0);
+                    for (int i = 0; i < mixed; ++i) u[i] += 0.7f * side[i];
+                }
+                for (int i = 0; i < mixed; ++i) u[i] *= g0 + ramp[i] * (g1 - g0);
+                shapeBlock (type, u, mixed);
+                for (int i = 0; i < mixed; ++i) u[i] *= c0 + ramp[i] * (c1 - c0);
+                if (type == SatType::tape)
+                {
+                    std::copy_n (u, mixed, side);
+                    deEmphasis[(size_t) c].process (side, mixed, 0);
+                    for (int i = 0; i < mixed; ++i) u[i] -= (0.7f / 1.7f) * side[i];
+                }
+                for (int i = 0; i < mixed; ++i)
+                {
+                    const float m = m0 + ramp[i] * (m1 - m0);
+                    d[i] += m * (low[i] + u[i] - d[i]);
+                }
             }
         }
         juce::dsp::AudioBlock<float> out (wet.getArrayOfWritePointers(), 2, (size_t) n);
@@ -192,12 +247,19 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
 
     for (int c = 0; c < nc; ++c) clean.processChannel (c, x[c], n);
     clean.advance (n);
-    for (int i = 0; i < n; ++i)
+    if (run)
     {
-        const float e = engaged.getNext(), g = output.getNext();
+        Row e;
+        engaged.fillRamp (e, n);
         for (int c = 0; c < nc; ++c)
-            x[c][i] = g * (run ? x[c][i] + e * (wet.getSample (c, i) - x[c][i]) : x[c][i]);
+        {
+            const float* w = wet.getReadPointer (c);
+            float* y = x[c];
+            for (int i = 0; i < n; ++i) y[i] = y[i] + e[i] * (w[i] - y[i]);
+        }
     }
+    else engaged.skip (n);
+    applyGain (output, x, nc, n);
 }
 
 } // namespace stvox

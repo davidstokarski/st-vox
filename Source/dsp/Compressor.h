@@ -52,6 +52,8 @@ public:
     st::LevelHistory history;         // inDb, outDb, grDb (without make-up)
 
 private:
+    void detect (const float* const* x, int numChannels, int n, const Params&, float* wantedDb) noexcept;
+    void applyGains (float* const* x, int numChannels, int n, const float* gainDb, bool multi) noexcept;
     void processMulti (juce::AudioBuffer<float>& io, int n, const Params&) noexcept;
     static float multiDepth (const Params&) noexcept;
     static st::dsp::UpDownCompressor::Params bandParams (int band, const Params&) noexcept;

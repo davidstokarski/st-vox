@@ -1,4 +1,5 @@
 #include "Dynamics.h"
+#include "Blocks.h"
 
 namespace stvox
 {
@@ -35,36 +36,67 @@ void Gate::reset() noexcept
 
 void Gate::process (float* const* x, int nc, int n, const Params& p) noexcept
 {
+    jassert (n <= kBlock);
     const bool active = p.on && p.openDb > -89.9f;
     const float openAt = dbToGain (p.openDb), closeAt = dbToGain (juce::jmin (p.closeDb, p.openDb));
     const int hold = juce::roundToInt (p.holdMs * 0.001 * fs);
     const float shut = p.depthDb >= limits::gateFull - 0.05f ? 0.0f : dbToGain (-p.depthDb);
     release = onePoleCoeff (p.releaseMs, fs);
 
+    Row key[2], peak, level, envelopes;
+    float* const keys[2] { key[0], key[1] };
+    for (int c = 0; c < nc; ++c) std::copy_n (x[c], n, keys[c]);
+    if (nc > 1) detectorCut.process (keys[0], keys[1], n);
+    else        detectorCut.process (keys[0], n, 0);
+    loudest (keys, nc, n, peak);
+    loudest (x, nc, n, level);
+    float softest = 1.0e9f;
     for (int i = 0; i < n; ++i)
     {
-        float peak = 0.0f, level = 0.0f;
-        for (int c = 0; c < nc; ++c)
+        envelope += (peak[i] > envelope ? envAttack : envRelease) * (peak[i] - envelope);
+        envelopes[i] = envelope;
+        softest = juce::jmin (softest, envelope);
+    }
+    // wide open all through the block, as a gate mostly is
+    const bool still = open && gain >= 1.0f && (! active || softest >= closeAt);
+
+    for (int start = 0; start < n;)
+    {
+        const int m = juce::jmin (n - start, framePeriod - frameCount);
+        if (still)
         {
-            level = juce::jmax (level, std::abs (x[c][i]));
-            peak = juce::jmax (peak, std::abs (detectorCut.processSample (c, x[c][i])));
+            held = hold;
+            const float loud = highest (level + start, m);
+            frameIn = juce::jmax (frameIn, loud);
+            frameOut = juce::jmax (frameOut, loud);
+            frameGain = juce::jmax (frameGain, 1.0f);
         }
-        envelope += (peak > envelope ? envAttack : envRelease) * (peak - envelope);
-        if (! active) { open = true; held = hold; }
-        else if (envelope >= openAt) { open = true; held = hold; }
-        else if (open && envelope < closeAt) { if (held > 0) --held; else open = false; }
-        else if (open) held = hold;
+        else
+        {
+            Row gains;
+            for (int i = 0; i < m; ++i)
+            {
+                const float e = envelopes[start + i];
+                if (! active) { open = true; held = hold; }
+                else if (e >= openAt) { open = true; held = hold; }
+                else if (open && e < closeAt) { if (held > 0) --held; else open = false; }
+                else if (open) held = hold;
 
-        const float goal = open ? 1.0f : shut;
-        gain += (goal > gain ? attack : release) * (goal - gain);
-        if (gain < 1.0e-5f) gain = 0.0f;
-        if (gain > 0.99999f) gain = 1.0f;
-        if (gain < 1.0f) for (int c = 0; c < nc; ++c) x[c][i] *= gain;
-
-        frameIn = juce::jmax (frameIn, level);
-        frameOut = juce::jmax (frameOut, level * gain);
-        frameGain = juce::jmax (frameGain, gain);
-        if (++frameCount >= framePeriod)
+                const float goal = open ? 1.0f : shut;
+                gain += (goal > gain ? attack : release) * (goal - gain);
+                if (gain < 1.0e-5f) gain = 0.0f;
+                if (gain > 0.99999f) gain = 1.0f;
+                gains[i] = gain;
+            }
+            frameIn = juce::jmax (frameIn, highest (level + start, m));
+            frameGain = juce::jmax (frameGain, highest (gains, m));
+            juce::FloatVectorOperations::multiply (level + start, gains, m);
+            frameOut = juce::jmax (frameOut, highest (level + start, m));
+            for (int c = 0; c < nc; ++c) juce::FloatVectorOperations::multiply (x[c] + start, gains, m);
+        }
+        start += m;
+        frameCount += m;
+        if (frameCount >= framePeriod)
         {
             history.push ({ gainToDb (frameIn), gainToDb (frameOut), gainToDb (frameGain, -60.0f), open ? 0.0f : -1.0f });
             frameCount = 0;
@@ -107,6 +139,7 @@ void DeEsser::reset() noexcept
 
 void DeEsser::process (float* const* x, int nc, int n, const Params& p) noexcept
 {
+    jassert (n <= kBlock);
     const float low = juce::jlimit (500.0f, (float) (fs * 0.4), p.lowHz);
     const float high = juce::jlimit (low * 1.1f, (float) (fs * 0.46), p.highHz);
     if (! juce::exactlyEqual (low, lastLow) || ! juce::exactlyEqual (high, lastHigh))
@@ -127,35 +160,50 @@ void DeEsser::process (float* const* x, int nc, int n, const Params& p) noexcept
 
     const float average = onePoleCoeff (3.5, fs);            // both levels with the same ballistics: their ratio is what counts
     const float gainAttack = onePoleCoeff (1.2, fs), gainRelease = onePoleCoeff (28.0, fs);
-    float deepest = 0.0f;
 
+    Row band[2], bandPeak, fullPeak, bandEnvs, fullEnvs, reductions;
+    float* const bands[2] { band[0], band[1] };
+    for (int c = 0; c < nc; ++c) std::copy_n (x[c], n, bands[c]);
+    if (nc > 1) { bandLow.process (bands[0], bands[1], n); bandHigh.process (bands[0], bands[1], n); }
+    else        { bandLow.process (bands[0], n, 0);        bandHigh.process (bands[0], n, 0); }
+    loudest (bands, nc, n, bandPeak);
+    loudest (x, nc, n, fullPeak);
     for (int i = 0; i < n; ++i)
     {
-        float band[2] {}, bandPeak = 0.0f, fullPeak = 0.0f;
-        for (int c = 0; c < nc; ++c)
-        {
-            band[c] = bandHigh.processSample (c, bandLow.processSample (c, x[c][i]));
-            bandPeak = juce::jmax (bandPeak, std::abs (band[c]));
-            fullPeak = juce::jmax (fullPeak, std::abs (x[c][i]));
-        }
-        bandEnv += average * (bandPeak * bandPeak - bandEnv);
-        fullEnv += average * (fullPeak * fullPeak - fullEnv);
+        bandEnv += average * (bandPeak[i] * bandPeak[i] - bandEnv);
+        fullEnv += average * (fullPeak[i] * fullPeak[i] - fullEnv);
+        bandEnvs[i] = bandEnv;
+        fullEnvs[i] = fullEnv;
+    }
 
-        float wanted = 0.0f;
-        if (active && bandEnv > 1.0e-6f)                    // below -60 dB there is nothing to tame
+    const bool still = ! active && reduction <= 0.0f;
+    if (still) std::fill_n (reductions.v, n, 0.0f);
+    else
+    {
+        Row wanted;
+        for (int i = 0; i < n; ++i)
         {
-            const float ratio = 0.5f * (fastGainToDb (bandEnv) - fastGainToDb (juce::jmax (fullEnv, 1.0e-12f)));
-            wanted = juce::jlimit (0.0f, most, slope * (ratio - threshold));
+            const float ratio = 0.5f * (fastGainToDb (bandEnvs[i]) - fastGainToDb (juce::jmax (fullEnvs[i], 1.0e-12f)));
+            const float w = juce::jlimit (0.0f, most, slope * (ratio - threshold));
+            wanted[i] = active && bandEnvs[i] > 1.0e-6f ? w : 0.0f;           // below -60 dB there is nothing to tame
         }
-        reduction += (wanted > reduction ? gainAttack : gainRelease) * (wanted - reduction);
-        if (reduction < 1.0e-4f) reduction = 0.0f;
-
-        if (--sinceDesign <= 0)
+        for (int i = 0; i < n; ++i)
         {
-            sinceDesign = 16;
-            if (std::abs (reduction - applied) > 0.02f)
+            reduction += (wanted[i] > reduction ? gainAttack : gainRelease) * (wanted[i] - reduction);
+            if (reduction < 1.0e-4f) reduction = 0.0f;
+            reductions[i] = reduction;
+        }
+    }
+
+    // the bell follows every 16 samples
+    for (int start = 0; start < n;)
+    {
+        if (sinceDesign <= 1)
+        {
+            sinceDesign = 17;
+            if (std::abs (reductions[start] - applied) > 0.02f)
             {
-                applied = reduction;
+                applied = reductions[start];
                 const double centre = std::sqrt ((double) low * high);
                 const double octaves = std::log2 ((double) high / low);
                 const double q = 1.0 / (2.0 * std::sinh (0.34657 * juce::jmax (0.5, octaves)));
@@ -163,24 +211,30 @@ void DeEsser::process (float* const* x, int nc, int n, const Params& p) noexcept
                 else       bell.setParameters (SvfMode::bell, centre, q, -applied);
             }
         }
-        for (int c = 0; c < nc; ++c)
-        {
-            const float y = bell.processSample (c, x[c][i]);
-            x[c][i] = p.on && p.listen ? band[c] : y;
-        }
+        const int m = juce::jmin (n - start, sinceDesign - 1);
+        if (nc > 1) bell.process (x[0] + start, x[1] + start, m);
+        else        bell.process (x[0] + start, m, 0);
+        sinceDesign -= m;
+        start += m;
+    }
+    if (p.on && p.listen) for (int c = 0; c < nc; ++c) std::copy_n (bands[c], n, x[c]);
 
-        deepest = juce::jmax (deepest, reduction);
-        frameBand = juce::jmax (frameBand, bandPeak);
-        frameFull = juce::jmax (frameFull, fullPeak);
-        frameReduction = juce::jmax (frameReduction, reduction);
-        if (++frameCount >= framePeriod)
+    for (int start = 0; start < n;)
+    {
+        const int m = juce::jmin (n - start, framePeriod - frameCount);
+        frameBand = juce::jmax (frameBand, highest (bandPeak + start, m));
+        frameFull = juce::jmax (frameFull, highest (fullPeak + start, m));
+        frameReduction = juce::jmax (frameReduction, highest (reductions + start, m));
+        start += m;
+        frameCount += m;
+        if (frameCount >= framePeriod)
         {
-            history.push ({ gainToDb (frameFull), gainToDb (frameBand), -frameReduction, 0.5f * (gainToDb (bandEnv, -200.0f) - gainToDb (fullEnv, -200.0f)) });
+            history.push ({ gainToDb (frameFull), gainToDb (frameBand), -frameReduction, 0.5f * (gainToDb (bandEnvs[start - 1], -200.0f) - gainToDb (fullEnvs[start - 1], -200.0f)) });
             frameCount = 0;
             frameBand = frameFull = frameReduction = 0.0f;
         }
     }
-    meterReductionDb = -deepest;
+    meterReductionDb = -highest (reductions, n);
 }
 
 //==============================================================================
@@ -206,48 +260,73 @@ void Limiter::reset() noexcept
     boxSum = (double) lookahead;
     queueHead = queueSize = 0;
     released = 1.0f;
-    pos = 0;
-    time = 0;
+    pos = slot = resting = 0;
     meterReductionDb = 0.0f;
 }
 
 void Limiter::process (float* const* x, int nc, int n, bool on, float ceilingDb) noexcept
 {
+    jassert (n <= kBlock);
     const float ceiling = dbToGain (ceilingDb);
     const int size = (int) wanted.size();
+    Row peaks;
+    loudest (x, nc, n, peaks);
+    const bool loud = on && highest (peaks, n) > ceiling;
+
+    if (! loud && resting >= size && (float) (boxSum / lookahead) >= 1.0f)
+    {
+        // nothing to hold down, now or in the look-ahead: only the delay is left
+        slot = (slot + n) % size;
+        queueHead = 0;
+        queueSize = 1;
+        queue[0] = slot == 0 ? size - 1 : slot - 1;
+        for (int start = 0; start < n;)
+        {
+            const int m = juce::jmin (n - start, lookahead - pos);
+            for (int c = 0; c < nc; ++c) std::swap_ranges (x[c] + start, x[c] + start + m, delay[(size_t) c].data() + pos);
+            start += m;
+            pos = pos + m == lookahead ? 0 : pos + m;
+        }
+        meterReductionDb = fastGainToDb (1.0f);
+        return;
+    }
+
+    Row gains;
     float lowest = 1.0f;
     for (int i = 0; i < n; ++i)
     {
-        float peak = 0.0f;
-        for (int c = 0; c < nc; ++c) peak = juce::jmax (peak, std::abs (x[c][i]));
-        const float need = on && peak > ceiling ? ceiling / peak : 1.0f;
+        const float need = on && peaks[i] > ceiling ? ceiling / peaks[i] : 1.0f;
 
         // sliding minimum over the look-ahead (monotonic queue of positions)
-        const auto slot = (int) (time % size);
+        const auto wrap = [size] (int k) { return k >= size ? k - size : k; };
         wanted[(size_t) slot] = need;
-        while (queueSize > 0 && wanted[(size_t) queue[(size_t) ((queueHead + queueSize - 1) % size)]] >= need) --queueSize;
-        queue[(size_t) ((queueHead + queueSize) % size)] = slot;
+        while (queueSize > 0 && wanted[(size_t) queue[(size_t) wrap (queueHead + queueSize - 1)]] >= need) --queueSize;
+        queue[(size_t) wrap (queueHead + queueSize)] = slot;
         ++queueSize;
-        const auto expired = (int) ((time - lookahead - 1 + size) % size);
-        if (time > lookahead && queue[(size_t) queueHead] == expired) { queueHead = (queueHead + 1) % size; --queueSize; }
+        slot = wrap (slot + 1);                       // also the position that drops out of the look-ahead now
+        if (queue[(size_t) queueHead] == slot) { queueHead = wrap (queueHead + 1); --queueSize; }
         const float minimum = wanted[(size_t) queue[(size_t) queueHead]];
 
         released = minimum < released ? minimum : released + releaseCoeff * (minimum - released);
         if (minimum >= 1.0f && released > 0.999999f) released = 1.0f;
+        resting = released >= 1.0f ? resting + 1 : 0;
         boxSum += (double) released - box[(size_t) pos];
         box[(size_t) pos] = released;
         const float gain = juce::jmin (1.0f, (float) (boxSum / lookahead));
         lowest = juce::jmin (lowest, gain);
+        gains[i] = gain;
 
-        for (int c = 0; c < nc; ++c)
-        {
-            const float y = delay[(size_t) c][(size_t) pos];
-            delay[(size_t) c][(size_t) pos] = x[c][i];
-            x[c][i] = gain < 1.0f ? (on ? juce::jlimit (-ceiling, ceiling, y * gain) : y * gain) : y;
-        }
+        for (int c = 0; c < nc; ++c) std::swap (x[c][i], delay[(size_t) c][(size_t) pos]);
         pos = pos + 1 == lookahead ? 0 : pos + 1;
-        ++time;
     }
+    resting = juce::jmin (resting, 1 << 20);
+    if (lowest < 1.0f)
+        for (int c = 0; c < nc; ++c)
+            for (int i = 0; i < n; ++i)
+            {
+                const float y = x[c][i] * gains[i], held = on ? juce::jlimit (-ceiling, ceiling, y) : y;
+                x[c][i] = gains[i] < 1.0f ? held : x[c][i];
+            }
     meterReductionDb = fastGainToDb (lowest);
 }
 

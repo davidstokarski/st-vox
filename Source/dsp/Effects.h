@@ -1,32 +1,41 @@
 #pragma once
 #include "Pitch.h"
+#include "Blocks.h"
 #include "../Params.h"
 
 namespace stvox
 {
 
-/** A long stereo line with smooth fractional reads (cubic Hermite). */
+/** A long stereo line with smooth fractional reads (cubic Hermite). Either sample by sample: read (), write (), advance (),
+    or in blocks no longer than blockFor (the shortest delay): read (ch, delays, ...), write (ch, x, n), advance (n). */
 class EchoLine
 {
 public:
     void prepare (int maximumDelay);
     void reset() noexcept;
     void write (int ch, float x) noexcept { data[(size_t) ch][(size_t) pos] = x; }
-    void advance() noexcept { pos = (pos + 1) & mask; }
+    void write (int ch, const float* x, int n) noexcept;
+    void advance (int n = 1) noexcept { pos = (pos + n) & mask; }
     /** delay >= 1 sample, read before the current sample is written. */
     float read (int ch, float delay) const noexcept
     {
         const float d = juce::jlimit (2.0f, (float) (mask - 3), delay);
         const int whole = (int) d;
-        const float t = d - (float) whole;
         const auto& x = data[(size_t) ch];
-        const float a = x[(size_t) ((pos - whole + 1) & mask)], b = x[(size_t) ((pos - whole) & mask)];
-        const float c = x[(size_t) ((pos - whole - 1) & mask)], e = x[(size_t) ((pos - whole - 2) & mask)];
+        return between (x[(size_t) ((pos - whole + 1) & mask)], x[(size_t) ((pos - whole) & mask)],
+                        x[(size_t) ((pos - whole - 1) & mask)], x[(size_t) ((pos - whole - 2) & mask)], d - (float) whole);
+    }
+    /** out[i] = read (ch, delays[i]) as if i samples had been written since. */
+    void read (int ch, const float* delays, float* out, int n) const noexcept;
+    /** How many samples can be read ahead before they are written. */
+    static int blockFor (float shortest) noexcept { return juce::jmax (2, (int) juce::jmin (1.0e6f, shortest)) - 1; }
+
+private:
+    static float between (float a, float b, float c, float e, float t) noexcept
+    {
         const float m1 = 0.5f * (c - a), m2 = 0.5f * (e - b), t2 = t * t, t3 = t2 * t;
         return (2 * t3 - 3 * t2 + 1) * b + (t3 - 2 * t2 + t) * m1 + (3 * t2 - 2 * t3) * c + (t3 - t2) * m2;
     }
-
-private:
     std::array<std::vector<float>, 2> data;
     int pos = 0, mask = 0;
 };
@@ -75,15 +84,13 @@ private:
     {
         std::vector<float> line;
         int pos = 0;
-        float process (float x, float g) noexcept
-        {
-            const float d = line[(size_t) pos];
-            const float w = x - g * d;
-            line[(size_t) pos] = w;
-            pos = pos + 1 == (int) line.size() ? 0 : pos + 1;
-            return d + g * w;
-        }
+        void process (float* x, int n, float g) noexcept;       // n <= the line's length
     };
+    struct Control;
+    void move (Control&, int n, const Params&) noexcept;
+    void echo (const float* inL, const float* inR, float* l, float* r, int n, const Control&, int start, const Params&) noexcept;
+    void smear (float* l, float* r, int n, const Params&) noexcept;
+
     double fs = 48000.0;
     EchoLine line;
     std::array<st::dsp::Biquad, 2> low, high;
@@ -94,6 +101,7 @@ private:
     double phase = 0.0, phase2 = 0.0;
     float drift = 0.0f, driftGoal = 0.0f;
     int driftWait = 0;
+    float lastDrive = -1.0f, push = 1.0f, pull = 1.0f;
     DelayType type = DelayType::analog;
     juce::Random random { 0x4443 };
 };

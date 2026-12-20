@@ -27,6 +27,8 @@ public:
     /** Samples written so far = index of the next sample. */
     int64_t end() const noexcept { return pos; }
     float at (int64_t i) const noexcept { return data[(size_t) (i & mask)]; }
+    /** `count` samples from `first` on, every step-th one. */
+    void copy (int64_t first, int step, float* to, int count) const noexcept;
     /** Band-limited read at a fractional position (sinc, 8 points). Needs samples up to 4 after t. */
     float read (double t) const noexcept
     {
@@ -102,6 +104,8 @@ public:
 private:
     static constexpr int kFrames = 128;
     void analyse() noexcept;
+    void correlateAll (int total, int from) noexcept;
+    template <int Quads> void correlateLags (int total, int lag) noexcept;
     void placeMarks (MarkTrack&) noexcept;
     float correlate (int64_t a, int64_t b, int half, int step) const noexcept;
 
@@ -114,7 +118,7 @@ private:
     SampleRing dark;               // the same with the fundamental brought forward: the pitch is read from it
     int decimation = 4, hop = 128, sinceHop = 0;
     int minLag = 10, maxLag = 190, window = 240;   // decimated samples
-    std::vector<float> work, prefix, nsdf;
+    std::vector<float> work, turned, prefix, nsdf;
     std::array<Frame, kFrames> frames {};
     int64_t frameCount = 0;
     double grid = 240.0;           // unvoiced mark spacing

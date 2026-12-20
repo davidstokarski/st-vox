@@ -134,6 +134,7 @@ void PitchTracker::prepare (double sampleRate)
     tilt.setCutoff (500.0);
     const int most = (int) (fs / decimation * 0.06) + 64;
     work.assign ((size_t) most, 0.0f);
+    turned.assign ((size_t) most + 8, 0.0f);
     prefix.assign ((size_t) most + 1, 0.0f);
     nsdf.assign ((size_t) most, 0.0f);
     setLowLatency (lowLatency);
@@ -220,27 +221,18 @@ void PitchTracker::analyse() noexcept
 
     double energy = 0.0;
     prefix[0] = 0.0f;
+    dark.copy (start, decimation, work.data(), total);
     for (int i = 0; i < total; ++i)
     {
-        const float s = dark.at (start + (int64_t) i * decimation);
-        work[(size_t) i] = s;
+        const float s = work[(size_t) i];
+        turned[(size_t) (total - 1 - i)] = s;
         energy += (double) s * s;
         prefix[(size_t) i + 1] = (float) energy;
     }
     if (energy / total < 1.0e-7) { push(); return; }        // -70 dB: silence
 
-    auto correlationAt = [&] (int lag)
-    {
-        const int a = (total - window - lag) / 2, b = a + lag;
-        float sum = 0.0f;
-        const float* pa = work.data() + a;
-        const float* pb = work.data() + b;
-        for (int j = 0; j < window; ++j) sum += pa[j] * pb[j];
-        const float norm = prefix[(size_t) (a + window)] - prefix[(size_t) a] + prefix[(size_t) (b + window)] - prefix[(size_t) b];
-        return norm > 1.0e-12f ? 2.0f * sum / norm : 0.0f;
-    };
     const int from = juce::jmax (2, minLag - 2);
-    for (int lag = from; lag <= maxLag; ++lag) nsdf[(size_t) lag] = correlationAt (lag);
+    correlateAll (total, from);
 
     // the first peak that is almost as high as the highest one (the peak of the last frame's period gets a small bonus)
     const float lastLag = last.period / (float) decimation;
@@ -291,6 +283,56 @@ void PitchTracker::analyse() noexcept
     f.period = period;
     f.clarity = juce::jmin (1.0f, highest);
     push();
+}
+
+/** nsdf[lag] for every lag from `from` to maxLag: twice the product of two windows placed symmetrically around the centre,
+    over their energies. Lags two apart move both windows by one sample in opposite directions, so four such lags read four
+    neighbouring samples of `work` and, for the window that moves backwards, of `turned` (work from its end). Every lag is
+    added up in the order of its samples, exactly as it would be on its own. */
+template <int Quads>
+void PitchTracker::correlateLags (int total, int lag) noexcept
+{
+    using namespace st::dsp;
+    // lag + 2 k and lag + 2 k + 1 both start their left window at a - k and their right one at b + k and b + k + 1
+    const int a = (total - window - lag) / 2;
+    const float* left = turned.data() + (total - 1 - a);
+    const float* right = work.data() + a + lag;
+    Float4 even[Quads], odd[Quads];
+    for (int q = 0; q < Quads; ++q) even[q] = odd[q] = four (0.0f);
+    for (int j = 0; j < window; ++j)
+        for (int q = 0; q < Quads; ++q)
+        {
+            // products on their own lines: rounded before they are added, as in a plain loop
+            const Float4 l = load4 (left - j + 4 * q);
+            const Float4 e = l * load4 (right + j + 4 * q);
+            const Float4 o = l * load4 (right + j + 4 * q + 1);
+            even[q] += e;
+            odd[q] += o;
+        }
+    for (int k = 0; k < 4 * Quads; ++k)
+        for (int i = 0; i < 2; ++i)
+        {
+            const int l = lag + 2 * k + i, wa = a - k, wb = wa + l;
+            const float sum = lane ((i == 0 ? even : odd)[k / 4], k % 4);
+            const float norm = prefix[(size_t) (wa + window)] - prefix[(size_t) wa] + prefix[(size_t) (wb + window)] - prefix[(size_t) wb];
+            nsdf[(size_t) l] = norm > 1.0e-12f ? 2.0f * sum / norm : 0.0f;
+        }
+}
+
+void PitchTracker::correlateAll (int total, int from) noexcept
+{
+    // pairs of lags share their left window; the last pair is maxLag - 1 and maxLag
+    int lag = ((total - window - from) & 1) == 0 ? from - 1 : from;
+    for (; lag + 31 <= maxLag; lag += 32) correlateLags<4> (total, lag);
+    // what is left, with a few of the lags before it once more
+    if (const int left = maxLag + 1 - lag; left > 16) { correlateLags<4> (total, maxLag - 31); }
+    else if (left > 8) correlateLags<2> (total, maxLag - 15);
+    else if (left > 0) correlateLags<1> (total, maxLag - 7);
+}
+
+void SampleRing::copy (int64_t first, int step, float* to, int count) const noexcept
+{
+    for (int i = 0; i < count; ++i) to[i] = data[(size_t) ((first + (int64_t) i * step) & mask)];
 }
 
 /** Normalised correlation of the low-passed signal around two positions. */

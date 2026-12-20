@@ -1,4 +1,5 @@
 #include "Compressor.h"
+#include "Blocks.h"
 
 namespace stvox
 {
@@ -7,6 +8,7 @@ using namespace st::dsp;
 
 namespace
 {
+    constexpr float kNothing = 1.0e-7f;       // dB: an envelope that has died away
     constexpr float kNominal = -18.0f;        // the level a vocal is expected to arrive at
 
     float softKnee (float over, float knee, float slope) noexcept       // dB above the threshold -> gain (negative)
@@ -147,74 +149,74 @@ void Compressor::process (float* const* x, int nc, int n, const Params& p) noexc
     blend.setTarget (active ? p.mix : 1.0f);
     if (! juce::exactlyEqual (p.detectorCutHz, lastDetectorCut)) { lastDetectorCut = p.detectorCutHz; detectorCut.setCutoff (lastDetectorCut); }
 
-    juce::AudioBuffer<float> io (x, nc, n);
-    for (int c = 0; c < nc; ++c) frameIn = juce::jmax (frameIn, io.getMagnitude (c, 0, n));
+    jassert (n <= kBlock);
+    for (int c = 0; c < nc; ++c) frameIn = juce::jmax (frameIn, peakOf (x[c], n));
 
     float deepest = 0.0f;
-    if (p.type == CompType::multi || multiMix > 0.0f)
+    if (multi || multiMix > 0.0f)
     {
+        juce::AudioBuffer<float> io (x, nc, n);
         processMulti (io, n, p);
-        if (p.type == CompType::multi)
+        if (multi)
             for (auto& b : bands)
                 if (const float g = b.getGainChangeDb(); std::abs (g) > std::abs (deepest)) deepest = g;
         if (! active) deepest = 0.0f;
     }
 
-    const bool single = active && p.type != CompType::multi;
-    const auto curve = curveFor (p);
-    const float slope = 1.0f / curve.ratio - 1.0f;
+    const bool single = active && ! multi;
     const bool opto = p.type != CompType::fet;
-
-    const float attack = attackMs (p), release = releaseMs (p);
-    const float fetAttack  = onePoleCoeff (attack, fs), fetRelease = onePoleCoeff (release, fs);
-    // opto: a quick stage and one that takes its time, with their proportions kept
-    const float fastAttack = onePoleCoeff (attack, fs), fastRelease = onePoleCoeff (release * (60.0 / 1300.0), fs);
-    const float slowAttack = onePoleCoeff (attack * (p.limit ? 52.0 : 260.0 / 9.0), fs), slowRelease = onePoleCoeff (release, fs);
-    const float rms = onePoleCoeff (opto ? 6.0 : 1.2, fs), peakRelease = onePoleCoeff (opto ? 14.0 : 4.0, fs);
-    const float glide = onePoleCoeff (0.25, fs);
-
-    for (int i = 0; i < n; ++i)
+    if (! single && fast < kNothing && slow < kNothing && juce::exactlyEqual (gainDb, 0.0f))
     {
-        float wanted = 0.0f;
-        if (single)
+        // at rest: only make-up that is still on its way and the output level
+        if (makeUp.isSmoothing() || ! juce::exactlyEqual (makeUp.getCurrent(), 0.0f) || blend.isSmoothing())
         {
-            float peak = 0.0f, power = 0.0f;
-            for (int c = 0; c < nc; ++c)
-            {
-                const float d = detectorCut.processSample (c, x[c][i]);
-                peak = juce::jmax (peak, std::abs (d));
-                power = juce::jmax (power, d * d);
-            }
-            square += rms * (power - square);
-            peakEnv = peak > peakEnv ? peak : peakEnv + peakRelease * (peak - peakEnv);
-            // opto cells see the average, the FET mostly the peaks
-            const float level = opto ? std::sqrt (square) * 1.2f : 0.35f * std::sqrt (square) * 1.4f + 0.65f * peakEnv;
-            wanted = -softKnee (fastGainToDb (level) - curve.threshold, curve.knee, slope);
+            Row none;
+            std::fill_n (none.v, n, 0.0f);
+            applyGains (x, nc, n, none, multi);
         }
-        if (opto)
-        {
-            fast += (wanted > fast ? fastAttack : fastRelease) * (wanted - fast);
-            slow += (wanted > slow ? slowAttack : slowRelease) * (wanted - slow);
-        }
-        else
-        {
-            fast += (wanted > fast ? fetAttack : fetRelease) * (wanted - fast);
-            slow = 0.0f;
-        }
-        const float reduction = opto ? 0.5f * fast + 0.5f * juce::jmax (fast, slow) : fast;
-        gainDb += glide * (-reduction - gainDb);
-        if (gainDb > -1.0e-4f) gainDb = 0.0f;
-        deepest = juce::jmin (deepest, gainDb);
+        else applyGain (output, x, nc, n);
+        // the envelopes of the detector stay as they are, as they do in the loop below
+    }
+    else
+    {
+        Row wanted, gains;
+        if (single) detect (x, nc, n, p, wanted);
+        else        std::fill_n (wanted.v, n, 0.0f);
 
-        const float total = gainDb + makeUp.getNext(), out = output.getNext();
-        const float wet = juce::exactlyEqual (total, 0.0f) ? 1.0f : fastDbToGain (total);
-        // Multi has blended its bands already
-        const float plain = multi ? 0.0f : 1.0f - blend.getNext();
-        const float g = out * (wet + plain * (1.0f - wet));
-        if (! juce::exactlyEqual (g, 1.0f)) for (int c = 0; c < nc; ++c) x[c][i] *= g;
+        const float attack = attackMs (p), release = releaseMs (p);
+        const float fetAttack  = onePoleCoeff (attack, fs), fetRelease = onePoleCoeff (release, fs);
+        // opto: a quick stage and one that takes its time, with their proportions kept
+        const float fastAttack = onePoleCoeff (attack, fs), fastRelease = onePoleCoeff (release * (60.0 / 1300.0), fs);
+        const float slowAttack = onePoleCoeff (attack * (p.limit ? 52.0 : 260.0 / 9.0), fs), slowRelease = onePoleCoeff (release, fs);
+        const float glide = onePoleCoeff (0.25, fs);
+        float quick = fast, lazy = slow, g = gainDb;
+        for (int i = 0; i < n; ++i)
+        {
+            const float w = wanted[i];
+            float reduction;
+            if (opto)
+            {
+                quick += (w > quick ? fastAttack : fastRelease) * (w - quick);
+                lazy += (w > lazy ? slowAttack : slowRelease) * (w - lazy);
+                reduction = 0.5f * quick + 0.5f * juce::jmax (quick, lazy);
+            }
+            else
+            {
+                quick += (w > quick ? fetAttack : fetRelease) * (w - quick);
+                reduction = quick;
+            }
+            g += glide * (-reduction - g);
+            if (g > -1.0e-4f) g = 0.0f;
+            gains[i] = g;
+        }
+        fast = quick;
+        slow = opto ? lazy : 0.0f;
+        gainDb = g;
+        deepest = juce::jmin (deepest, -highest (gains, n));
+        applyGains (x, nc, n, gains, multi);
     }
 
-    for (int c = 0; c < nc; ++c) frameOut = juce::jmax (frameOut, io.getMagnitude (c, 0, n));
+    for (int c = 0; c < nc; ++c) frameOut = juce::jmax (frameOut, peakOf (x[c], n));
     frameGr = st::LevelHistory::strongerGain (frameGr, deepest);
     frameCount += n;
     if (frameCount >= framePeriod)
@@ -224,6 +226,67 @@ void Compressor::process (float* const* x, int nc, int n, const Params& p) noexc
         frameIn = frameOut = frameGr = 0.0f;
     }
     meterReductionDb = deepest;
+}
+
+/** Opto and FET: the reduction the static curve wants, dB, sample by sample. */
+void Compressor::detect (const float* const* x, int nc, int n, const Params& p, float* wanted) noexcept
+{
+    const auto curve = curveFor (p);
+    const float slope = 1.0f / curve.ratio - 1.0f;
+    const bool opto = p.type != CompType::fet;
+    const float rms = onePoleCoeff (opto ? 6.0 : 1.2, fs), peakRelease = onePoleCoeff (opto ? 14.0 : 4.0, fs);
+
+    Row key[2], peaks, squares, held;
+    float* const keys[2] { key[0], key[1] };
+    for (int c = 0; c < nc; ++c) std::copy_n (x[c], n, keys[c]);
+    if (nc > 1) detectorCut.process (keys[0], keys[1], n);
+    else        detectorCut.process (keys[0], n, 0);
+    loudest (keys, nc, n, peaks);
+    for (int i = 0; i < n; ++i)
+    {
+        const float peak = peaks[i], power = peak * peak;
+        square += rms * (power - square);
+        peakEnv = peak > peakEnv ? peak : peakEnv + peakRelease * (peak - peakEnv);
+        squares[i] = square;
+        held[i] = peakEnv;
+    }
+    // opto cells see the average, the FET mostly the peaks
+    if (opto) for (int i = 0; i < n; ++i) wanted[i] = std::sqrt (squares[i]) * 1.2f;
+    else      for (int i = 0; i < n; ++i) wanted[i] = 0.35f * std::sqrt (squares[i]) * 1.4f + 0.65f * held[i];
+    const float edge = curve.knee * 0.5f, twice = 2.0f * curve.knee;
+    for (int i = 0; i < n; ++i)
+    {
+        const float over = fastGainToDb (wanted[i]) - curve.threshold;
+        const float t = over + edge;
+        const float bent = slope * t * t / twice, straight = over * slope;
+        wanted[i] = -(over <= -edge ? 0.0f : over >= edge ? straight : bent);
+    }
+}
+
+/** The gain of the compressor, its make-up, the blend with the untouched voice and the output level. */
+void Compressor::applyGains (float* const* x, int nc, int n, const float* db, bool multi) noexcept
+{
+    Row gains, part, level;
+    makeUp.fillRamp (gains, n);
+    for (int i = 0; i < n; ++i)
+    {
+        const float total = db[i] + gains[i];
+        const float wet = fastDbToGain (total);
+        gains[i] = juce::exactlyEqual (total, 0.0f) ? 1.0f : wet;
+    }
+    if (! multi)                        // Multi has blended its bands already
+    {
+        blend.fillRamp (part, n);
+        for (int i = 0; i < n; ++i)
+        {
+            const float plain = 1.0f - part[i];
+            gains[i] = gains[i] + plain * (1.0f - gains[i]);
+        }
+    }
+    else for (int i = 0; i < n; ++i) gains[i] = gains[i] + 0.0f * (1.0f - gains[i]);
+    output.fillRamp (level, n);
+    for (int i = 0; i < n; ++i) gains[i] = level[i] * gains[i];
+    for (int c = 0; c < nc; ++c) juce::FloatVectorOperations::multiply (x[c], gains, n);
 }
 
 void Compressor::processMulti (juce::AudioBuffer<float>& io, int n, const Params& p) noexcept
@@ -236,26 +299,51 @@ void Compressor::processMulti (juce::AudioBuffer<float>& io, int n, const Params
     for (int c = 0; c < 2; ++c) dry.copyFrom (c, 0, io, juce::jmin (c, nc - 1), 0, n);
     juce::AudioBuffer<float> in (dry.getArrayOfWritePointers(), 2, n);
     crossover.process (in, bandBuffers.data(), n);
+    auto addUp = [&] (int c, float* out)
+    {
+        const float* a = bandBuffers[0].getReadPointer (c);
+        const float* b = bandBuffers[1].getReadPointer (c);
+        const float* d = bandBuffers[2].getReadPointer (c);
+        Row total;
+        for (int i = 0; i < n; ++i) total[i] = a[i] + b[i] + d[i];
+        std::copy_n (total.v, n, out);
+    };
     // the uncompressed voice with the phase of the bands, for Mix
-    for (int c = 0; c < nc; ++c)
-        for (int i = 0; i < n; ++i) dry.setSample (c, i, bandBuffers[0].getSample (c, i) + bandBuffers[1].getSample (c, i) + bandBuffers[2].getSample (c, i));
+    for (int c = 0; c < nc; ++c) addUp (c, dry.getWritePointer (c));
     for (int b = 0; b < 3; ++b)
     {
         juce::AudioBuffer<float> band (bandBuffers[(size_t) b].getArrayOfWritePointers(), 2, n);
         bands[(size_t) b].setParams (bandParams (b, p));
         bands[(size_t) b].process (band, n);
     }
+
+    Row mixes, lifts, parts;
     for (int i = 0; i < n; ++i)
     {
         multiMix = goal > multiMix ? juce::jmin (goal, multiMix + step) : juce::jmax (goal, multiMix - step);
-        const float lift = multiMakeUp.getNext(), g = juce::exactlyEqual (lift, 0.0f) ? 1.0f : fastDbToGain (lift), part = p.type == CompType::multi ? blend.getNext() : blend.getCurrent();
-        for (int c = 0; c < nc; ++c)
+        mixes[i] = multiMix;
+    }
+    multiMakeUp.fillRamp (lifts, n);
+    for (int i = 0; i < n; ++i)
+    {
+        const float g = fastDbToGain (lifts[i]);
+        lifts[i] = juce::exactlyEqual (lifts[i], 0.0f) ? 1.0f : g;
+    }
+    if (p.type == CompType::multi) blend.fillRamp (parts, n);
+    else std::fill_n (parts.v, n, blend.getCurrent());
+    for (int c = 0; c < nc; ++c)
+    {
+        Row sum, plain;
+        addUp (c, sum);
+        std::copy_n (dry.getReadPointer (c), n, plain.v);
+        float* y = io.getWritePointer (c);
+        for (int i = 0; i < n; ++i)
         {
-            const float squeezed = g * (bandBuffers[0].getSample (c, i) + bandBuffers[1].getSample (c, i) + bandBuffers[2].getSample (c, i)), plain = dry.getSample (c, i);
-            const float wet = plain + part * (squeezed - plain);
-            auto& y = io.getWritePointer (c)[i];
-            y += multiMix * (wet - y);
+            const float squeezed = lifts[i] * sum[i];
+            const float wet = plain[i] + parts[i] * (squeezed - plain[i]);
+            sum[i] = wet;
         }
+        for (int i = 0; i < n; ++i) y[i] += mixes[i] * (sum[i] - y[i]);
     }
 }
 

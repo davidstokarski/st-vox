@@ -86,7 +86,8 @@ private:
     std::vector<float> box;             // moving average of the held minimum = a ramp that ends on time
     double boxSum = 0.0;
     float released = 1.0f, releaseCoeff = 0.001f;
-    int64_t time = 0;
+    int slot = 0;                       // where the next sample goes in `wanted`
+    int resting = 0;                    // samples since the last one that had to be held down or was recovering
 };
 
 } // namespace stvox
