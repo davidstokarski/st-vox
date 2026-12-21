@@ -380,7 +380,7 @@ namespace
 
 //==============================================================================
 ModuleCard::ModuleCard (StVoxProcessor& p, Module m, SpectrumDisplay* eq)
-    : proc (p), module (m), power (p, switchId (m), {}, "Switches " + juce::String (style::moduleName (m)) + " on or off"), mini (p, m), detail (makeDetail (p, m, eq))
+    : face (*this), inside (*this), proc (p), module (m), power (p, switchId (m), {}, "Switches " + juce::String (style::moduleName (m)) + " on or off"), mini (p, m), detail (makeDetail (p, m, eq))
 {
     struct Hero { juce::String id; const char *label, *tip; };
     std::vector<Hero> list;

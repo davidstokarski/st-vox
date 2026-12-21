@@ -88,7 +88,7 @@ private:
         explicit Face (const ModuleCard& c) : card (c) {}
         void paint (juce::Graphics& g) override { card.paintFace (g); }
         const ModuleCard& card;
-    } face { *this };
+    } face;                                                // both set up in the constructor (Windows compiler)
 
     /** "More" and "Less" in the corner of an open card. */
     struct MoreButton : juce::Component, juce::SettableTooltipClient
@@ -111,7 +111,7 @@ private:
         void mouseEnter (const juce::MouseEvent& e) override { if (e.eventComponent != &card) card.mouseEnter (e); }
         void mouseExit (const juce::MouseEvent& e) override { if (e.eventComponent != &card) card.mouseExit (e); }
         ModuleCard& card;
-    } inside { *this };
+    } inside;
 
     StVoxProcessor& proc;
     const style::Module module;

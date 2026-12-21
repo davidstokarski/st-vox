@@ -1391,7 +1391,7 @@ struct Window
     }
 };
 
-static void settle (double seconds = 0.08) { CFRunLoopRunInMode (kCFRunLoopDefaultMode, seconds, false); }
+static void settle (double seconds = 0.08) { st::pumpMessages (seconds); }
 
 template <typename Type>
 static Type* findChild (juce::Component& root)
