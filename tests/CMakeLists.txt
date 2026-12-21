@@ -17,3 +17,9 @@ target_link_libraries(StVoxPluginTests PRIVATE StVoxStateFixtures)
 if(APPLE)
     target_link_libraries(StVoxPluginTests PRIVATE "-framework AudioToolbox")
 endif()
+
+# The tests keep processors on the stack, two at a time in places (about 460 kB each): the 8 MB a Mac gives its main
+# thread, not the 1 MB Windows gives by default.
+if(MSVC)
+    target_link_options(StVoxPluginTests PRIVATE /STACK:8388608)
+endif()

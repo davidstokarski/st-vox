@@ -16,6 +16,9 @@ using namespace stvox;
 int runSnapshots (int argc, char** argv);
 int runStateCompat (const juce::StringArray& parts);       // StateCompat.cpp
 
+/** GitHub's shared machines draw much slower than a desk computer; time limits are that much wider there. */
+static double paintTimeSlack() { return juce::SystemStats::getEnvironmentVariable ("CI", {}).isNotEmpty() ? 3.0 : 1.0; }
+
 namespace
 {
 int failures = 0;
@@ -1566,7 +1569,7 @@ static void testFrameTime()
        #endif
         std::cout << "  " << juce::String (names[section]).paddedRight (' ', 11) << " whole window at 2x: median " << juce::String (at (whole, 0.5), 2) << " ms, 95 % " << juce::String (at (whole, 0.95), 2)
                   << " ms, of which the update " << juce::String (at (tick, 0.5), 2) << " ms" << load << "\n";
-        check (at (whole, 0.5) < 10.0, juce::String (names[section]) + ": a frame takes " + juce::String (at (whole, 0.5), 2) + " ms");
+        check (at (whole, 0.5) < 10.0 * paintTimeSlack(), juce::String (names[section]) + ": a frame takes " + juce::String (at (whole, 0.5), 2) + " ms");
     }
 }
 
