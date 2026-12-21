@@ -1,6 +1,6 @@
 # Whole-plugin tests: pitch tracking and correction, harmonies, every correction module, effects, limiter, latency in
 # every routing, processor stress, state, presets, sessions of the released version and editor snapshots.
-#   StVoxPluginTests [--state-compat [parts]] [--snapshot <dir>] [--render <in.wav> <out.wav> [param=value ...]] [--voice <out.wav>]
+#   StVoxPluginTests [--state-compat [parts]] [--snapshot <dir>] [--render <in.wav> <out.wav> [param=value ...]] [--voice <out.wav>] [--paint-profile]
 juce_add_console_app(StVoxPluginTests PRODUCT_NAME "StVoxPluginTests")
 target_sources(StVoxPluginTests PRIVATE PluginTests.cpp Snapshots.cpp StateCompat.cpp)
 target_compile_features(StVoxPluginTests PRIVATE cxx_std_20)

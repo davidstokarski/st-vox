@@ -22,8 +22,10 @@ Plugin-specific notes:
   switches, choices with the three shortening lines (`style::paintUnderline`), one label style in sentence case
   (`style::paintLabel`), one card grid (`ModuleDetail`, also used by the harmonies). Rarely needed controls sit behind More,
   locks and copy buttons appear on hover. Everything is drawn by us. No third-party names, presets, icons or artwork.
-- A frame of the whole window stays under 10 ms at 2x (the "editor" test measures it). Soft shadows and gradients are what
-  costs: `style::paintCard` draws a card's glass once per size into the image cache, do the same for other static gradients.
+- A frame of the whole window stays under 10 ms at 2x (the "editor" test measures it; `--paint-profile` shows where the time
+  goes, component by component). Soft shadows and gradients are what costs: `style::paintCard` draws a card's glass once per
+  size into the image cache, do the same for other static gradients. On Windows, pictures live on the graphics card: test
+  pictures are ARGB (an RGB one is converted pixel by pixel when read back, ~20 ms for the whole window).
 - Parameters: `Source/Params.*` (IDs are permanent, never rename them). `lockParameters()` lists what each lock keeps out
   of presets (the locks are a uiState property; `defaultLocks` are closed at first); `getSessionParameters()` (de-esser
   Listen, Bypass) never comes from presets or A/B. The Shape analysis is part of the state.

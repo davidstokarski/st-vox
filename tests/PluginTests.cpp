@@ -4,6 +4,7 @@
 //   --state-compat [parts]                       sessions of the released version (StateCompat.cpp; also in the normal run)
 //   --render <in.wav> <out.wav> [id=value ...]   renders a file (latency compensated)
 //   --voice <out.wav>                            writes the synthetic singer the tests use
+//   --paint-profile                              where a frame of the window goes: drawing operations, the whole window, each component
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Voice.h"
@@ -1377,7 +1378,9 @@ struct Window
         ed = dynamic_cast<StVoxEditor*> (owned.get());
         ed->setSize (StVoxEditor::designWidth, StVoxEditor::designHeight);
         ed->driveFramesManually();
-        image = juce::Image (juce::Image::RGB, 2 * ed->getWidth(), 2 * ed->getHeight(), true);
+        // ARGB, the graphics card's own format. On Windows a picture is read back from the card after every paint (which also
+        // waits until it has finished drawing); an RGB one is converted pixel by pixel on the way, about 20 ms at this size.
+        image = juce::Image (juce::Image::ARGB, 2 * ed->getWidth(), 2 * ed->getHeight(), true);
     }
     void audio()
     {
@@ -1714,8 +1717,8 @@ static void paintProfile()
             w.image = kept;
             return median (t);
         };
-        std::cout << "\n" << names[section] << ": whole window at 2x, paint only. RGB picture read back (the test): " << juce::String (frames (true, true, juce::Image::RGB, false), 2)
-                  << " ms; ARGB read back: " << juce::String (frames (true, true, juce::Image::ARGB, false), 2)
+        std::cout << "\n" << names[section] << ": whole window at 2x, paint only. ARGB picture read back (the test): " << juce::String (frames (true, true, juce::Image::ARGB, false), 2)
+                  << " ms; RGB read back: " << juce::String (frames (true, true, juce::Image::RGB, false), 2)
                   << " ms; not read back, drawing finished: " << juce::String (frames (true, false, juce::Image::ARGB, true), 2)
                   << " ms; nothing changed: " << juce::String (frames (false, false, juce::Image::ARGB, true), 2)
                   << " ms; not read back, not waited for: " << juce::String (frames (true, false, juce::Image::ARGB, false), 2) << " ms\n";
