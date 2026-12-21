@@ -1690,9 +1690,12 @@ static void paintProfile()
         Window w (section);
         w.play (3.0);
         w.paint();
-        auto frames = [&] (bool update, bool backup)
+        auto frames = [&] (bool update, bool backup, juce::Image::PixelFormat format)
         {
+            const auto kept = w.image;
+            w.image = juce::Image (format, kept.getWidth(), kept.getHeight(), true);
             w.image.setBackupEnabled (backup);
+            w.paint();
             std::vector<double> t;
             for (int i = 0; i < 60; ++i)
             {
@@ -1702,11 +1705,26 @@ static void paintProfile()
                 w.paint();
                 t.push_back (now() - t0);
             }
-            w.image.setBackupEnabled (true);
+            w.image = kept;
             return median (t);
         };
-        std::cout << "\n" << names[section] << ": whole window at 2x, paint only: " << juce::String (frames (true, true), 2) << " ms; without reading the picture back: "
-                  << juce::String (frames (true, false), 2) << " ms; nothing changed: " << juce::String (frames (false, true), 2) << " ms\n";
+        std::cout << "\n" << names[section] << ": whole window at 2x, paint only. RGB picture: " << juce::String (frames (true, true, juce::Image::RGB), 2)
+                  << " ms, not read back " << juce::String (frames (true, false, juce::Image::RGB), 2) << " ms, nothing changed " << juce::String (frames (false, true, juce::Image::RGB), 2)
+                  << " ms. ARGB picture: " << juce::String (frames (true, true, juce::Image::ARGB), 2) << " ms, not read back " << juce::String (frames (true, false, juce::Image::ARGB), 2) << " ms\n";
+        {
+            // what copying a window's picture into RGB costs on the processor alone
+            juce::Image from (juce::SoftwareImageType().create (juce::Image::ARGB, w.image.getWidth(), w.image.getHeight(), true));
+            juce::Image to (juce::SoftwareImageType().create (juce::Image::RGB, w.image.getWidth(), w.image.getHeight(), true));
+            std::vector<double> t;
+            for (int i = 0; i < 10; ++i)
+            {
+                const auto t0 = now();
+                juce::Image::BitmapData out (to, juce::Image::BitmapData::writeOnly);
+                out.convertFrom (juce::Image::BitmapData (from, juce::Image::BitmapData::readOnly));
+                t.push_back (now() - t0);
+            }
+            std::cout << "  converting the picture from ARGB to RGB in memory: " << juce::String (median (t), 2) << " ms\n";
+        }
 
         struct Row { juce::String name; int depth; double total, self, drawn; float alpha; bool cached, inCache; juce::Rectangle<int> bounds; };
         std::vector<Row> rows;
