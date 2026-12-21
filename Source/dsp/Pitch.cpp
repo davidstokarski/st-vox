@@ -189,15 +189,18 @@ PitchTracker::Frame PitchTracker::at (double time) const noexcept
 
 void PitchTracker::process (const float* x, int n, MarkTrack& track) noexcept
 {
-    alignas (16) float filtered[64], darker[64];
-    st::dsp::Biquad* const chain[3] { &highPass, &lowPass1, &lowPass2 };
+    float filtered[64], darker[64];
     while (n > 0)
     {
         const int m = juce::jmin (n, 64, hop - sinceHop);
-        std::copy_n (x, m, filtered);
-        st::dsp::Biquad::processCascade (chain, 3, filtered, m, 0);
-        std::copy_n (filtered, m, darker);
-        tilt.process (darker, m, 0);
+        // Sample by sample, in double between the filters, and the correlation below summed in order: the marks are chosen by
+        // the best score, so rounding anywhere in the tracker can move a mark, and the tuned voice with it. It costs little.
+        for (int i = 0; i < m; ++i)
+        {
+            const auto s = lowPass2.processSample (0, lowPass1.processSample (0, highPass.processSample (0, x[i])));
+            filtered[i] = (float) s;
+            darker[i] = (float) tilt.processSample (0, s);
+        }
         low.write (filtered, m);
         dark.write (darker, m);
         sinceHop += m;
@@ -344,89 +347,13 @@ void SampleRing::copy (int64_t first, int step, float* to, int count) const noex
 /** Normalised correlation of the low-passed signal around two positions. */
 float PitchTracker::correlate (int64_t a, int64_t b, int half, int step) const noexcept
 {
-    using namespace st::dsp;
-    const float* d = low.rawData();
-    const int64_t mask = low.ringMask();
-    const int64_t size = mask + 1;
-    int64_t ia = (a - half) & mask, ib = (b - half) & mask;
-    const int total = (2 * half) / step + 1;
     float sum = 0.0f, ea = 1.0e-12f, eb = 1.0e-12f;
-
-    if (step == 1)
+    for (int j = -half; j <= half; j += step)
     {
-        Float4 vs = four (0.0f), va = four (0.0f), vb = four (0.0f);
-        int rem = total;
-        while (rem > 0)
-        {
-            const int run = juce::jmin (rem, (int) juce::jmin (size - ia, size - ib));
-            const float* pa = d + ia;
-            const float* pb = d + ib;
-            int i = 0;
-            for (; i + 4 <= run; i += 4)
-            {
-                const Float4 vx = load4 (pa + i), vy = load4 (pb + i);
-                vs += vx * vy;
-                va += vx * vx;
-                vb += vy * vy;
-            }
-            for (; i < run; ++i)
-            {
-                const float x = pa[i], y = pb[i];
-                sum += x * y; ea += x * x; eb += y * y;
-            }
-            ia = (ia + run) & mask;
-            ib = (ib + run) & mask;
-            rem -= run;
-        }
-        sum += (lane (vs, 0) + lane (vs, 1)) + (lane (vs, 2) + lane (vs, 3));
-        ea  += (lane (va, 0) + lane (va, 1)) + (lane (va, 2) + lane (va, 3));
-        eb  += (lane (vb, 0) + lane (vb, 1)) + (lane (vb, 2) + lane (vb, 3));
-        return sum / std::sqrt (ea * eb);
-    }
-
-   #if defined (__aarch64__) || defined (__ARM_NEON)
-    if (step == 2)
-    {
-        float32x4_t vs = vdupq_n_f32 (0.0f), va = vs, vb = vs;
-        int rem = total;
-        while (rem > 0)
-        {
-            const int run = juce::jmin (rem, (int) juce::jmin ((size - ia + 1) / 2, (size - ib + 1) / 2));
-            const float* pa = d + ia;
-            const float* pb = d + ib;
-            int i = 0;
-            for (; i + 4 <= run; i += 4)
-            {
-                const float32x4_t vx = vld2q_f32 (pa + 2 * i).val[0];
-                const float32x4_t vy = vld2q_f32 (pb + 2 * i).val[0];
-                vs = vfmaq_f32 (vs, vx, vy);
-                va = vfmaq_f32 (va, vx, vx);
-                vb = vfmaq_f32 (vb, vy, vy);
-            }
-            for (; i < run; ++i)
-            {
-                const float x = pa[2 * i], y = pb[2 * i];
-                sum += x * y; ea += x * x; eb += y * y;
-            }
-            ia = (ia + (int64_t) run * 2) & mask;
-            ib = (ib + (int64_t) run * 2) & mask;
-            rem -= run;
-        }
-        sum += vaddvq_f32 (vs);
-        ea  += vaddvq_f32 (va);
-        eb  += vaddvq_f32 (vb);
-        return sum / std::sqrt (ea * eb);
-    }
-   #endif
-
-    for (int i = 0; i < total; ++i)
-    {
-        const float x = d[ia], y = d[ib];
+        const float x = low.at (a + j), y = low.at (b + j);
         sum += x * y;
         ea += x * x;
         eb += y * y;
-        ia = (ia + step) & mask;
-        ib = (ib + step) & mask;
     }
     return sum / std::sqrt (ea * eb);
 }
@@ -482,30 +409,10 @@ void PitchTracker::placeMarks (MarkTrack& track) noexcept
             const int step = juce::jmax (1, juce::jmin (decimation / 2, period / 24));
             float strongest = 1.0e-9f;
             for (int64_t i = centre - half; i <= centre + half; i += step) strongest = juce::jmax (strongest, std::abs (low.at (i)));
-            auto scoreRaw = [&] (int offset)
+            auto score = [&] (int offset)
             {
                 const float s = correlate (last, centre + offset, half, step);
                 return s + 0.06f * std::abs (low.at (centre + offset)) / strongest - 0.10f * std::abs ((float) offset) / (float) range;
-            };
-            constexpr int kCacheMax = 512;
-            const int cacheBase = -range - 1;
-            const int cacheSpan = 2 * range + 3;
-            float cachedScore[kCacheMax];
-            uint8_t hasScore[kCacheMax];
-            const bool useCache = cacheSpan <= kCacheMax;
-            if (useCache) std::fill_n (hasScore, cacheSpan, (uint8_t) 0);
-            auto score = [&] (int offset)
-            {
-                if (useCache)
-                {
-                    const int idx = offset - cacheBase;
-                    if (idx >= 0 && idx < cacheSpan)
-                    {
-                        if (! hasScore[idx]) { cachedScore[idx] = scoreRaw (offset); hasScore[idx] = 1; }
-                        return cachedScore[idx];
-                    }
-                }
-                return scoreRaw (offset);
             };
             int best = 0;
             float top = -10.0f;
