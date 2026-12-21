@@ -1600,6 +1600,10 @@ static void paintProfile()
 {
     auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
     auto median = [] (std::vector<double> v) { std::sort (v.begin(), v.end()); return v[v.size() / 2]; };
+    // Direct2D (Windows) draws later, on its own: reading back a picture of one pixel waits until everything drawn before it is
+    // done. Every time below includes that wait, so it holds what the graphics card does too (a no-op on a Mac).
+    juce::Image syncPixel (juce::Image::ARGB, 1, 1, true);
+    auto finish = [&] { juce::Graphics g (syncPixel); g.fillAll (juce::Colours::black); };
 
     std::cout << "Drawing operations at 2x, each 20 times in one picture of 1100 x 300 (ms per operation, context excluded)\n";
     {
@@ -1654,6 +1658,7 @@ static void paintProfile()
                     g.addTransform (juce::AffineTransform::scale (2.0f));
                     for (int k = 0; k < times; ++k) draw (g);
                 }
+                finish();
                 t.push_back (now() - t0);
             }
             return median (t);
@@ -1690,7 +1695,7 @@ static void paintProfile()
         Window w (section);
         w.play (3.0);
         w.paint();
-        auto frames = [&] (bool update, bool backup, juce::Image::PixelFormat format)
+        auto frames = [&] (bool update, bool backup, juce::Image::PixelFormat format, bool wait)
         {
             const auto kept = w.image;
             w.image = juce::Image (format, kept.getWidth(), kept.getHeight(), true);
@@ -1703,14 +1708,17 @@ static void paintProfile()
                 if (update) w.ed->stepFrame (1.0 / 60.0);
                 const auto t0 = now();
                 w.paint();
+                if (wait) finish();
                 t.push_back (now() - t0);
             }
             w.image = kept;
             return median (t);
         };
-        std::cout << "\n" << names[section] << ": whole window at 2x, paint only. RGB picture: " << juce::String (frames (true, true, juce::Image::RGB), 2)
-                  << " ms, not read back " << juce::String (frames (true, false, juce::Image::RGB), 2) << " ms, nothing changed " << juce::String (frames (false, true, juce::Image::RGB), 2)
-                  << " ms. ARGB picture: " << juce::String (frames (true, true, juce::Image::ARGB), 2) << " ms, not read back " << juce::String (frames (true, false, juce::Image::ARGB), 2) << " ms\n";
+        std::cout << "\n" << names[section] << ": whole window at 2x, paint only. RGB picture read back (the test): " << juce::String (frames (true, true, juce::Image::RGB, false), 2)
+                  << " ms; ARGB read back: " << juce::String (frames (true, true, juce::Image::ARGB, false), 2)
+                  << " ms; not read back, drawing finished: " << juce::String (frames (true, false, juce::Image::ARGB, true), 2)
+                  << " ms; nothing changed: " << juce::String (frames (false, false, juce::Image::ARGB, true), 2)
+                  << " ms; not read back, not waited for: " << juce::String (frames (true, false, juce::Image::ARGB, false), 2) << " ms\n";
         {
             // what copying a window's picture into RGB costs on the processor alone
             juce::Image from (juce::SoftwareImageType().create (juce::Image::ARGB, w.image.getWidth(), w.image.getHeight(), true));
@@ -1726,6 +1734,14 @@ static void paintProfile()
             std::cout << "  converting the picture from ARGB to RGB in memory: " << juce::String (median (t), 2) << " ms\n";
         }
 
+        double baseline = 0.0;
+        {
+            juce::Image img (juce::Image::ARGB, 256, 168, true);
+            img.setBackupEnabled (false);
+            std::vector<double> t;
+            for (int i = 0; i < 25; ++i) { const auto t0 = now(); { juce::Graphics g (img); } finish(); t.push_back (now() - t0); }
+            baseline = median (t);
+        }
         struct Row { juce::String name; int depth; double total, self, drawn; float alpha; bool cached, inCache; juce::Rectangle<int> bounds; };
         std::vector<Row> rows;
         std::function<double (juce::Component&, int, bool)> visit = [&] (juce::Component& c, int depth, bool inCache) -> double
@@ -1748,7 +1764,8 @@ static void paintProfile()
                         if (viaCache) cache->paint (g);         // as its parent paints it: from the picture, drawn again only when invalid
                         else c.paintEntireComponent (g, true);
                     }
-                    t.push_back (now() - t0);
+                    finish();
+                    t.push_back (now() - t0 - baseline);
                 }
                 return median (t);
             };
@@ -1765,7 +1782,7 @@ static void paintProfile()
             return total;
         };
         visit (*w.ed, 0, false);
-        std::cout << "  components alone (total = with children, self = total minus children; each includes one context; cached: from its picture, drawn = painting it anew)\n";
+        std::cout << "  components alone (total = with children, self = total minus children; drawing finished, an empty context taken off; cached: from its picture, drawn = painting it anew)\n";
         for (auto& r : rows)
             if (r.total >= 0.4 || r.self >= 0.25 || (r.cached && r.drawn >= 0.4))
                 std::cout << "  " << juce::String().paddedRight (' ', 2 * r.depth) << r.name << "  [" << r.bounds.toString() << (r.alpha < 1.0f ? ", alpha " + juce::String (r.alpha, 2) : juce::String())
