@@ -1661,21 +1661,21 @@ static void paintProfile()
         const double empty = timeOp ([] (juce::Graphics&) {}, 1);
         std::cout << "  " << juce::String ("an empty context").paddedRight (' ', 36) << juce::String (empty, 3) << " ms\n";
         {
-            juce::Image small (juce::Image::ARGB, 256, 168, true);
-            small.setBackupEnabled (false);
+            juce::Image tiny (juce::Image::ARGB, 256, 168, true);
+            tiny.setBackupEnabled (false);
             std::vector<double> t;
-            for (int i = 0; i < 25; ++i) { const auto t0 = now(); { juce::Graphics g (small); g.fillAll (juce::Colours::red); } t.push_back (now() - t0); }
+            for (int i = 0; i < 25; ++i) { const auto t0 = now(); { juce::Graphics g (tiny); g.fillAll (juce::Colours::red); } t.push_back (now() - t0); }
             std::cout << "  " << juce::String ("a context on 256 x 168, one fill").paddedRight (' ', 36) << juce::String (median (t), 3) << " ms\n";
             t.clear();
-            small.setBackupEnabled (true);
-            for (int i = 0; i < 25; ++i) { const auto t0 = now(); { juce::Graphics g (small); g.fillAll (juce::Colours::red); } t.push_back (now() - t0); }
+            tiny.setBackupEnabled (true);
+            for (int i = 0; i < 25; ++i) { const auto t0 = now(); { juce::Graphics g (tiny); g.fillAll (juce::Colours::red); } t.push_back (now() - t0); }
             std::cout << "  " << juce::String ("the same, read back").paddedRight (' ', 36) << juce::String (median (t), 3) << " ms\n";
             t.clear();
             for (int i = 0; i < 25; ++i)
             {
                 const auto t0 = now();
-                { juce::Graphics g (small); g.fillAll (juce::Colours::red); }
-                { juce::Graphics g (img); g.addTransform (juce::AffineTransform::scale (2.0f)); g.drawImage (small, { 0.0f, 0.0f, 128.0f, 84.0f }); }
+                { juce::Graphics g (tiny); g.fillAll (juce::Colours::red); }
+                { juce::Graphics g (img); g.addTransform (juce::AffineTransform::scale (2.0f)); g.drawImage (tiny, { 0.0f, 0.0f, 128.0f, 84.0f }); }
                 t.push_back (now() - t0);
             }
             std::cout << "  " << juce::String ("small picture redrawn, then drawn").paddedRight (' ', 36) << juce::String (median (t) - empty, 3) << " ms\n";
