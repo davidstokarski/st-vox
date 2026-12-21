@@ -10,6 +10,10 @@
 #include <st_shell/testing/st_test_app.h>
 #include <map>
 #include <st_shell/testing/st_gestures.h>
+#include <typeinfo>
+#if ! JUCE_WINDOWS
+ #include <cxxabi.h>
+#endif
 
 using namespace stvox;
 
@@ -1573,6 +1577,191 @@ static void testFrameTime()
     }
 }
 
+/** A component's class, readable. */
+static juce::String typeName (const juce::Component& c)
+{
+   #if JUCE_WINDOWS
+    juce::String n (typeid (c).name());
+    if (n.containsChar (' ')) n = n.fromFirstOccurrenceOf (" ", false, false);
+   #else
+    int status = 0;
+    char* d = abi::__cxa_demangle (typeid (c).name(), nullptr, nullptr, &status);
+    juce::String n (d != nullptr ? d : typeid (c).name());
+    std::free (d);
+   #endif
+    n = n.replace ("stvox::", "").replace ("(anonymous namespace)::", "").replace ("`anonymous namespace'::", "");
+    if (c.getName().isNotEmpty()) n << " '" << c.getName() << "'";
+    return n;
+}
+
+/** --paint-profile: where a frame's time goes on this machine. What single drawing operations cost, the whole window
+    painted the way the "editor" test does, and every component painted alone at 2x (with the frame's update first). */
+static void paintProfile()
+{
+    auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+    auto median = [] (std::vector<double> v) { std::sort (v.begin(), v.end()); return v[v.size() / 2]; };
+
+    std::cout << "Drawing operations at 2x, each 20 times in one picture of 1100 x 300 (ms per operation, context excluded)\n";
+    {
+        juce::Image img (juce::Image::ARGB, 2200, 600, true);
+        img.setBackupEnabled (false);
+        const auto box = juce::Rectangle<float> (20.0f, 20.0f, 600.0f, 200.0f);
+        juce::Path wave, rounded, smallRound;
+        for (int i = 0; i <= 600; ++i)
+        {
+            const juce::Point<float> p (20.0f + (float) i, 120.0f + 60.0f * std::sin ((float) i * 0.05f));
+            if (i == 0) wave.startNewSubPath (p); else wave.lineTo (p);
+        }
+        juce::Path filled (wave);
+        filled.lineTo (620.0f, 220.0f); filled.lineTo (20.0f, 220.0f); filled.closeSubPath();
+        rounded.addRoundedRectangle (box, 9.6f);
+        smallRound.addRoundedRectangle (juce::Rectangle<float> (20.0f, 20.0f, 120.0f, 60.0f), 9.6f);
+        juce::Image picture (juce::Image::ARGB, 1200, 400, true);
+        { juce::Graphics g (picture); g.setGradientFill (juce::ColourGradient (juce::Colours::red, 0, 0, juce::Colours::blue.withAlpha (0.3f), 0, 400, false)); g.fillAll(); }
+        juce::Image software (juce::SoftwareImageType().create (juce::Image::ARGB, 1200, 400, true));
+        { juce::Graphics g (software); g.fillAll (juce::Colours::green.withAlpha (0.5f)); }
+        const auto font = st::fonts::semibold (11.2f);
+        struct Op { const char* name; std::function<void (juce::Graphics&)> draw; };
+        const std::vector<Op> ops = {
+            { "fill rect 600x200", [&] (juce::Graphics& g) { g.setColour (juce::Colours::white.withAlpha (0.2f)); g.fillRect (box); } },
+            { "fill rounded rect 600x200", [&] (juce::Graphics& g) { g.setColour (juce::Colours::white.withAlpha (0.2f)); g.fillRoundedRectangle (box, 9.6f); } },
+            { "draw rounded rect outline", [&] (juce::Graphics& g) { g.setColour (juce::Colours::white.withAlpha (0.2f)); g.drawRoundedRectangle (box, 9.6f, 0.85f); } },
+            { "small rounded rect 120x60", [&] (juce::Graphics& g) { g.setColour (juce::Colours::white.withAlpha (0.2f)); g.fillRoundedRectangle ({ 20.0f, 20.0f, 120.0f, 60.0f }, 9.6f); } },
+            { "linear gradient rounded rect", [&] (juce::Graphics& g) { g.setGradientFill (juce::ColourGradient (juce::Colours::white, 0, 20, juce::Colours::black, 0, 220, false)); g.fillRoundedRectangle (box, 9.6f); } },
+            { "radial gradient ellipse", [&] (juce::Graphics& g) { g.setGradientFill (juce::ColourGradient (juce::Colours::white, 320, 120, juce::Colours::transparentBlack, 620, 120, true)); g.fillEllipse (box); } },
+            { "stroke 600-point path 1.5", [&] (juce::Graphics& g) { g.setColour (juce::Colours::white); g.strokePath (wave, juce::PathStrokeType (1.5f)); } },
+            { "fill 600-point path", [&] (juce::Graphics& g) { g.setColour (juce::Colours::white.withAlpha (0.3f)); g.fillPath (filled); } },
+            { "fill 600-point path, gradient", [&] (juce::Graphics& g) { g.setGradientFill (juce::ColourGradient (juce::Colours::white, 0, 20, juce::Colours::transparentWhite, 0, 220, false)); g.fillPath (filled); } },
+            { "text, 12 characters", [&] (juce::Graphics& g) { g.setColour (juce::Colours::white); g.setFont (font); g.drawText ("Formant 0.0%", box, juce::Justification::centred, false); } },
+            { "image 600x200 at 2x (native)", [&] (juce::Graphics& g) { g.drawImage (picture, box); } },
+            { "image 600x200 transformed", [&] (juce::Graphics& g) { g.drawImageTransformed (picture, juce::AffineTransform::scale (0.5f).translated (20.0f, 20.0f)); } },
+            { "image 600x200 with opacity 0.5", [&] (juce::Graphics& g) { g.setOpacity (0.5f); g.drawImage (picture, box); } },
+            { "image 600x200 (software image)", [&] (juce::Graphics& g) { g.drawImage (software, box); } },
+            { "clip to rounded path, fill", [&] (juce::Graphics& g) { juce::Graphics::ScopedSaveState s (g); g.reduceClipRegion (rounded); g.setColour (juce::Colours::white.withAlpha (0.2f)); g.fillRect (box); } },
+            { "clip to small rounded path, fill", [&] (juce::Graphics& g) { juce::Graphics::ScopedSaveState s (g); g.reduceClipRegion (smallRound); g.setColour (juce::Colours::white.withAlpha (0.2f)); g.fillRect (box); } },
+            { "clip to rect, fill", [&] (juce::Graphics& g) { juce::Graphics::ScopedSaveState s (g); g.reduceClipRegion (box.reduced (10.0f).getSmallestIntegerContainer()); g.setColour (juce::Colours::white.withAlpha (0.2f)); g.fillRect (box); } },
+            { "transparency layer, fill", [&] (juce::Graphics& g) { juce::Graphics::ScopedSaveState s (g); g.reduceClipRegion (box.getSmallestIntegerContainer()); g.beginTransparencyLayer (0.5f); g.setColour (juce::Colours::white); g.fillRect (box); g.endTransparencyLayer(); } },
+            { "save/restore state only", [&] (juce::Graphics& g) { juce::Graphics::ScopedSaveState s (g); g.addTransform (juce::AffineTransform::translation (0.5f, 0.0f)); } },
+        };
+        auto timeOp = [&] (const std::function<void (juce::Graphics&)>& draw, int times)
+        {
+            std::vector<double> t;
+            for (int i = 0; i < 25; ++i)
+            {
+                const auto t0 = now();
+                {
+                    juce::Graphics g (img);
+                    g.addTransform (juce::AffineTransform::scale (2.0f));
+                    for (int k = 0; k < times; ++k) draw (g);
+                }
+                t.push_back (now() - t0);
+            }
+            return median (t);
+        };
+        const double empty = timeOp ([] (juce::Graphics&) {}, 1);
+        std::cout << "  " << juce::String ("an empty context").paddedRight (' ', 36) << juce::String (empty, 3) << " ms\n";
+        {
+            juce::Image small (juce::Image::ARGB, 256, 168, true);
+            small.setBackupEnabled (false);
+            std::vector<double> t;
+            for (int i = 0; i < 25; ++i) { const auto t0 = now(); { juce::Graphics g (small); g.fillAll (juce::Colours::red); } t.push_back (now() - t0); }
+            std::cout << "  " << juce::String ("a context on 256 x 168, one fill").paddedRight (' ', 36) << juce::String (median (t), 3) << " ms\n";
+            t.clear();
+            small.setBackupEnabled (true);
+            for (int i = 0; i < 25; ++i) { const auto t0 = now(); { juce::Graphics g (small); g.fillAll (juce::Colours::red); } t.push_back (now() - t0); }
+            std::cout << "  " << juce::String ("the same, read back").paddedRight (' ', 36) << juce::String (median (t), 3) << " ms\n";
+            t.clear();
+            for (int i = 0; i < 25; ++i)
+            {
+                const auto t0 = now();
+                { juce::Graphics g (small); g.fillAll (juce::Colours::red); }
+                { juce::Graphics g (img); g.addTransform (juce::AffineTransform::scale (2.0f)); g.drawImage (small, { 0.0f, 0.0f, 128.0f, 84.0f }); }
+                t.push_back (now() - t0);
+            }
+            std::cout << "  " << juce::String ("small picture redrawn, then drawn").paddedRight (' ', 36) << juce::String (median (t) - empty, 3) << " ms\n";
+        }
+        for (auto& op : ops)
+            std::cout << "  " << juce::String (op.name).paddedRight (' ', 36) << juce::String ((timeOp (op.draw, 20) - empty) / 20.0, 3) << " ms\n";
+    }
+
+    static const char* const names[] = { "Correction", "Harmonies", "Effects" };
+    for (int section = 0; section < 3; ++section)
+    {
+        Window w (section);
+        w.play (3.0);
+        w.paint();
+        auto frames = [&] (bool update, bool backup)
+        {
+            w.image.setBackupEnabled (backup);
+            std::vector<double> t;
+            for (int i = 0; i < 60; ++i)
+            {
+                w.audio();
+                if (update) w.ed->stepFrame (1.0 / 60.0);
+                const auto t0 = now();
+                w.paint();
+                t.push_back (now() - t0);
+            }
+            w.image.setBackupEnabled (true);
+            return median (t);
+        };
+        std::cout << "\n" << names[section] << ": whole window at 2x, paint only: " << juce::String (frames (true, true), 2) << " ms; without reading the picture back: "
+                  << juce::String (frames (true, false), 2) << " ms; nothing changed: " << juce::String (frames (false, true), 2) << " ms\n";
+
+        struct Row { juce::String name; int depth; double total, self, drawn; float alpha; bool cached, inCache; juce::Rectangle<int> bounds; };
+        std::vector<Row> rows;
+        std::function<double (juce::Component&, int, bool)> visit = [&] (juce::Component& c, int depth, bool inCache) -> double
+        {
+            if ((depth > 0 && ! c.isVisible()) || c.getWidth() <= 0 || c.getHeight() <= 0) return 0.0;
+            juce::Image img (juce::Image::ARGB, 2 * c.getWidth(), 2 * c.getHeight(), true);
+            img.setBackupEnabled (false);
+            auto* cache = c.getCachedComponentImage();
+            auto time = [&] (bool viaCache)
+            {
+                std::vector<double> t;
+                for (int i = 0; i < 12; ++i)
+                {
+                    w.audio();
+                    w.ed->stepFrame (1.0 / 60.0);
+                    const auto t0 = now();
+                    {
+                        juce::Graphics g (img);
+                        g.addTransform (juce::AffineTransform::scale (2.0f));
+                        if (viaCache) cache->paint (g);         // as its parent paints it: from the picture, drawn again only when invalid
+                        else c.paintEntireComponent (g, true);
+                    }
+                    t.push_back (now() - t0);
+                }
+                return median (t);
+            };
+            const double drawn = time (false), total = cache != nullptr ? time (true) : drawn;
+            const auto index = rows.size();
+            rows.push_back ({ typeName (c), depth, total, 0.0, drawn, c.getAlpha(), cache != nullptr, inCache, c.getBoundsInParent() });
+            double children = 0.0;
+            for (auto* child : juce::Array<juce::Component*> (c.getChildren()))
+            {
+                const double k = visit (*child, depth + 1, inCache || cache != nullptr);
+                if (cache == nullptr) children += k;
+            }
+            rows[index].self = total - children;
+            return total;
+        };
+        visit (*w.ed, 0, false);
+        std::cout << "  components alone (total = with children, self = total minus children; each includes one context; cached: from its picture, drawn = painting it anew)\n";
+        for (auto& r : rows)
+            if (r.total >= 0.4 || r.self >= 0.25 || (r.cached && r.drawn >= 0.4))
+                std::cout << "  " << juce::String().paddedRight (' ', 2 * r.depth) << r.name << "  [" << r.bounds.toString() << (r.alpha < 1.0f ? ", alpha " + juce::String (r.alpha, 2) : juce::String())
+                          << (r.cached ? ", cached, drawn " + juce::String (r.drawn, 2) : juce::String()) << (r.inCache ? ", in a picture" : "") << "]  total " << juce::String (r.total, 2) << ", self " << juce::String (r.self, 2) << "\n";
+        std::vector<Row> bySelf;
+        for (auto& r : rows) if (! r.inCache) bySelf.push_back (r);
+        std::sort (bySelf.begin(), bySelf.end(), [] (const Row& a, const Row& b) { return a.self > b.self; });
+        std::cout << "  most self time (outside pictures):\n";
+        for (size_t i = 0; i < std::min<size_t> (15, bySelf.size()); ++i)
+            std::cout << "    " << juce::String (bySelf[i].self, 2).paddedLeft (' ', 6) << " ms  " << bySelf[i].name << " [" << bySelf[i].bounds.toString() << "]\n";
+        std::cout << "  " << rows.size() << " components\n";
+    }
+}
+
 /** A window that opens does not show a peak from before. */
 static void testHeldPeak()
 {
@@ -1661,6 +1850,13 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui;
     if (args.contains ("--state-compat")) { args.removeString ("--state-compat"); return runStateCompat (args) == 0 ? 0 : 1; }
     if (args.contains ("--render")) { renderFile (args); return 0; }
+    if (args.contains ("--paint-profile"))
+    {
+        juce::PropertySet stars;
+        Favorites::testStore = &stars;
+        paintProfile();
+        return 0;
+    }
     if (args.contains ("--pitch"))
     {
         // --pitch: the tracked pitch of the test phrase, one line per 8 ms
