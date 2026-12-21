@@ -113,7 +113,11 @@ private:
     std::vector<int> binBand;
     std::vector<float> binWeight;
     std::array<float, kDynBands> dynGain {}, dynMean {};
+    std::array<float, kDynBands> dynNarrow {}, dynSurgeScale {}, nbInvWeightSum {};
+    std::array<float, 11> nbWeights {};
     float frameAttack = 0.5f, frameRelease = 0.1f, meanCoeff = 0.02f;
+    float glide64 = 0.03f;
+    float lastOutputDb = 1.0e9f, cachedOutputGain = 1.0f;
 };
 
 } // namespace stvox

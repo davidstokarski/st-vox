@@ -69,6 +69,7 @@ private:
     double noteAge = 0.0, lastTime = 0.0;
     bool sounding = false;
     int historyCount = 0, historyPeriod = 192;
+    float lastFormant = 0.0f, cachedFormantRatio = 1.0f;
 };
 
 } // namespace stvox

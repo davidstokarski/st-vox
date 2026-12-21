@@ -38,10 +38,19 @@ void Gate::process (float* const* x, int nc, int n, const Params& p) noexcept
 {
     jassert (n <= kBlock);
     const bool active = p.on && p.openDb > -89.9f;
-    const float openAt = dbToGain (p.openDb), closeAt = dbToGain (juce::jmin (p.closeDb, p.openDb));
+    if (! juce::exactlyEqual (cachedFs, fs) || ! juce::exactlyEqual (cachedOpenDb, p.openDb) || ! juce::exactlyEqual (cachedCloseDb, p.closeDb)
+        || ! juce::exactlyEqual (cachedDepthDb, p.depthDb) || ! juce::exactlyEqual (cachedReleaseMs, p.releaseMs))
+    {
+        cachedFs = fs; cachedOpenDb = p.openDb; cachedCloseDb = p.closeDb; cachedDepthDb = p.depthDb; cachedReleaseMs = p.releaseMs;
+        cachedOpenAt = dbToGain (p.openDb);
+        cachedCloseAt = dbToGain (juce::jmin (p.closeDb, p.openDb));
+        cachedShut = p.depthDb >= limits::gateFull - 0.05f ? 0.0f : dbToGain (-p.depthDb);
+        cachedRelease = onePoleCoeff (p.releaseMs, fs);
+    }
+    const float openAt = cachedOpenAt, closeAt = cachedCloseAt;
     const int hold = juce::roundToInt (p.holdMs * 0.001 * fs);
-    const float shut = p.depthDb >= limits::gateFull - 0.05f ? 0.0f : dbToGain (-p.depthDb);
-    release = onePoleCoeff (p.releaseMs, fs);
+    const float shut = cachedShut;
+    release = cachedRelease;
 
     Row key[2], peak, level, envelopes;
     float* const keys[2] { key[0], key[1] };
@@ -158,8 +167,13 @@ void DeEsser::process (float* const* x, int nc, int n, const Params& p) noexcept
     const float threshold = thresholdDb (p.amount);
     const bool active = p.on && p.amount > 0.0005f;
 
-    const float average = onePoleCoeff (3.5, fs);            // both levels with the same ballistics: their ratio is what counts
-    const float gainAttack = onePoleCoeff (1.2, fs), gainRelease = onePoleCoeff (28.0, fs);
+    if (! juce::exactlyEqual (coeffFs, fs))
+    {
+        coeffFs = fs;
+        averageCoeff = onePoleCoeff (3.5, fs); gainAttackCoeff = onePoleCoeff (1.2, fs); gainReleaseCoeff = onePoleCoeff (28.0, fs);
+    }
+    const float average = averageCoeff;                     // both levels with the same ballistics: their ratio is what counts
+    const float gainAttack = gainAttackCoeff, gainRelease = gainReleaseCoeff;
 
     Row band[2], bandPeak, fullPeak, bandEnvs, fullEnvs, reductions;
     float* const bands[2] { band[0], band[1] };
@@ -267,7 +281,8 @@ void Limiter::reset() noexcept
 void Limiter::process (float* const* x, int nc, int n, bool on, float ceilingDb) noexcept
 {
     jassert (n <= kBlock);
-    const float ceiling = dbToGain (ceilingDb);
+    if (! juce::exactlyEqual (cachedCeilingDb, ceilingDb)) { cachedCeilingDb = ceilingDb; cachedCeiling = dbToGain (ceilingDb); }
+    const float ceiling = cachedCeiling;
     const int size = (int) wanted.size();
     Row peaks;
     loudest (x, nc, n, peaks);

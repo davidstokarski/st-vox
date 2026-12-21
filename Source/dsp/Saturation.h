@@ -44,6 +44,9 @@ private:
     float lastSplit = 0.0f;
     SatType type = SatType::tape, nextType = SatType::tape;
     float typeFade = 1.0f;
+    float invTypeFade = 0.003f;
+    float lastOutputDb = 1.0e9f, cachedOutputGain = 1.0f;
+    float lastDrive0 = -1.0f, cachedDriveGain = 1.0f;
 };
 
 } // namespace stvox

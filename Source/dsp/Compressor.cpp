@@ -123,6 +123,15 @@ void Compressor::prepare (double sampleRate, int maxBlock)
     dry.setSize (2, maxBlock);
     framePeriod = juce::jmax (1, juce::roundToInt (fs * 0.004));
     history.setFrameRate (fs / framePeriod);
+    glideCoeff       = onePoleCoeff (0.25, fs);
+    optoRmsCoeff     = onePoleCoeff (6.0, fs);
+    fetRmsCoeff      = onePoleCoeff (1.2, fs);
+    optoPeakRelCoeff = onePoleCoeff (14.0, fs);
+    fetPeakRelCoeff  = onePoleCoeff (4.0, fs);
+    multiStep        = 1.0f / (float) (fs * 0.02);
+    lastOutputDb     = 1.0e9f;
+    ballisticsValid  = false;
+    multiParamsValid = false;
     reset();
 }
 
@@ -136,6 +145,8 @@ void Compressor::reset() noexcept
     frameCount = 0;
     frameIn = frameOut = frameGr = 0.0f;
     meterReductionDb = 0.0f;
+    ballisticsValid = false;
+    multiParamsValid = false;
 }
 
 void Compressor::process (float* const* x, int nc, int n, const Params& p) noexcept
@@ -145,7 +156,12 @@ void Compressor::process (float* const* x, int nc, int n, const Params& p) noexc
     const bool multi = p.type == CompType::multi;
     makeUp.setTarget (active && ! multi ? makeUpDb (p) : 0.0f);
     multiMakeUp.setTarget (active && multi ? makeUpDb (p) : 0.0f);
-    output.setTarget (p.on ? dbToGain (p.outputDb) : 1.0f);
+    if (! juce::exactlyEqual (p.outputDb, lastOutputDb))
+    {
+        lastOutputDb = p.outputDb;
+        cachedOutputGain = dbToGain (p.outputDb);
+    }
+    output.setTarget (p.on ? cachedOutputGain : 1.0f);
     blend.setTarget (active ? p.mix : 1.0f);
     if (! juce::exactlyEqual (p.detectorCutHz, lastDetectorCut)) { lastDetectorCut = p.detectorCutHz; detectorCut.setCutoff (lastDetectorCut); }
 
@@ -183,31 +199,50 @@ void Compressor::process (float* const* x, int nc, int n, const Params& p) noexc
         if (single) detect (x, nc, n, p, wanted);
         else        std::fill_n (wanted.v, n, 0.0f);
 
-        const float attack = attackMs (p), release = releaseMs (p);
-        const float fetAttack  = onePoleCoeff (attack, fs), fetRelease = onePoleCoeff (release, fs);
-        // opto: a quick stage and one that takes its time, with their proportions kept
-        const float fastAttack = onePoleCoeff (attack, fs), fastRelease = onePoleCoeff (release * (60.0 / 1300.0), fs);
-        const float slowAttack = onePoleCoeff (attack * (p.limit ? 52.0 : 260.0 / 9.0), fs), slowRelease = onePoleCoeff (release, fs);
-        const float glide = onePoleCoeff (0.25, fs);
-        float quick = fast, lazy = slow, g = gainDb;
-        for (int i = 0; i < n; ++i)
+        if (! ballisticsValid || p.type != cachedBalType || p.limit != cachedBalLimit
+            || ! juce::exactlyEqual (p.attack, cachedBalAttack) || ! juce::exactlyEqual (p.release, cachedBalRelease))
         {
-            const float w = wanted[i];
-            float reduction;
-            if (opto)
+            ballisticsValid = true;
+            cachedBalType = p.type;
+            cachedBalLimit = p.limit;
+            cachedBalAttack = p.attack;
+            cachedBalRelease = p.release;
+            const float attack = attackMs (p), release = releaseMs (p);
+            cachedFetAttack   = onePoleCoeff (attack, fs);
+            cachedFetRelease  = onePoleCoeff (release, fs);
+            cachedFastAttack  = cachedFetAttack;
+            cachedFastRelease = onePoleCoeff (release * (60.0 / 1300.0), fs);
+            cachedSlowAttack  = onePoleCoeff (attack * (p.limit ? 52.0 : 260.0 / 9.0), fs);
+            cachedSlowRelease = cachedFetRelease;
+        }
+        const float fetAttack = cachedFetAttack, fetRelease = cachedFetRelease;
+        const float fastAttack = cachedFastAttack, fastRelease = cachedFastRelease;
+        const float slowAttack = cachedSlowAttack, slowRelease = cachedSlowRelease;
+        const float glide = glideCoeff;
+        float quick = fast, lazy = slow, g = gainDb;
+        if (opto)
+        {
+            for (int i = 0; i < n; ++i)
             {
+                const float w = wanted[i];
                 quick += (w > quick ? fastAttack : fastRelease) * (w - quick);
                 lazy += (w > lazy ? slowAttack : slowRelease) * (w - lazy);
-                reduction = 0.5f * quick + 0.5f * juce::jmax (quick, lazy);
+                const float reduction = 0.5f * quick + 0.5f * juce::jmax (quick, lazy);
+                g += glide * (-reduction - g);
+                if (g > -1.0e-4f) g = 0.0f;
+                gains[i] = g;
             }
-            else
+        }
+        else
+        {
+            for (int i = 0; i < n; ++i)
             {
+                const float w = wanted[i];
                 quick += (w > quick ? fetAttack : fetRelease) * (w - quick);
-                reduction = quick;
+                g += glide * (-quick - g);
+                if (g > -1.0e-4f) g = 0.0f;
+                gains[i] = g;
             }
-            g += glide * (-reduction - g);
-            if (g > -1.0e-4f) g = 0.0f;
-            gains[i] = g;
         }
         fast = quick;
         slow = opto ? lazy : 0.0f;
@@ -234,7 +269,8 @@ void Compressor::detect (const float* const* x, int nc, int n, const Params& p, 
     const auto curve = curveFor (p);
     const float slope = 1.0f / curve.ratio - 1.0f;
     const bool opto = p.type != CompType::fet;
-    const float rms = onePoleCoeff (opto ? 6.0 : 1.2, fs), peakRelease = onePoleCoeff (opto ? 14.0 : 4.0, fs);
+    const float rms = opto ? optoRmsCoeff : fetRmsCoeff;
+    const float peakRelease = opto ? optoPeakRelCoeff : fetPeakRelCoeff;
 
     Row key[2], peaks, squares, held;
     float* const keys[2] { key[0], key[1] };
@@ -251,14 +287,47 @@ void Compressor::detect (const float* const* x, int nc, int n, const Params& p, 
         held[i] = peakEnv;
     }
     // opto cells see the average, the FET mostly the peaks
-    if (opto) for (int i = 0; i < n; ++i) wanted[i] = std::sqrt (squares[i]) * 1.2f;
-    else      for (int i = 0; i < n; ++i) wanted[i] = 0.35f * std::sqrt (squares[i]) * 1.4f + 0.65f * held[i];
-    const float edge = curve.knee * 0.5f, twice = 2.0f * curve.knee;
-    for (int i = 0; i < n; ++i)
+    const float edge = curve.knee * 0.5f, invTwice = 1.0f / (2.0f * curve.knee);
+    const Float4 vThr = four (curve.threshold), vEdge = four (edge), vNegEdge = four (-edge);
+    const Float4 vSlope = four (slope), vSlopeInv2 = four (slope * invTwice);
+    const Float4 vFloor = four (kMinusInfDb), vMinPos = four (1.0e-18f), vZero = four (0.0f);
+    int i = 0;
+    if (opto)
     {
-        const float over = fastGainToDb (wanted[i]) - curve.threshold;
+        const Float4 v12 = four (1.2f);
+        for (; i + 4 <= n; i += 4)
+        {
+            const Float4 w = squareRoot (load4 (squares.v + i)) * v12;
+            const Float4 db = ifLarger (w, vMinPos, larger (vFloor, quickGainToDb (larger (w, vMinPos))), vFloor);
+            const Float4 over = db - vThr;
+            const Float4 t = over + vEdge;
+            const Float4 bent = (t * t) * vSlopeInv2;
+            const Float4 straight = over * vSlope;
+            const Float4 res = ifLarger (vNegEdge, over, vZero, ifLarger (over, vEdge, straight, bent));
+            store4 (wanted + i, -res);
+        }
+    }
+    else
+    {
+        const Float4 vRmsS = four (0.35f * 1.4f), vPkS = four (0.65f);
+        for (; i + 4 <= n; i += 4)
+        {
+            const Float4 w = squareRoot (load4 (squares.v + i)) * vRmsS + load4 (held.v + i) * vPkS;
+            const Float4 db = ifLarger (w, vMinPos, larger (vFloor, quickGainToDb (larger (w, vMinPos))), vFloor);
+            const Float4 over = db - vThr;
+            const Float4 t = over + vEdge;
+            const Float4 bent = (t * t) * vSlopeInv2;
+            const Float4 straight = over * vSlope;
+            const Float4 res = ifLarger (vNegEdge, over, vZero, ifLarger (over, vEdge, straight, bent));
+            store4 (wanted + i, -res);
+        }
+    }
+    for (; i < n; ++i)
+    {
+        const float w = opto ? std::sqrt (squares[i]) * 1.2f : 0.35f * std::sqrt (squares[i]) * 1.4f + 0.65f * held[i];
+        const float over = fastGainToDb (w) - curve.threshold;
         const float t = over + edge;
-        const float bent = slope * t * t / twice, straight = over * slope;
+        const float bent = slope * t * t * invTwice, straight = over * slope;
         wanted[i] = -(over <= -edge ? 0.0f : over >= edge ? straight : bent);
     }
 }
@@ -266,26 +335,88 @@ void Compressor::detect (const float* const* x, int nc, int n, const Params& p, 
 /** The gain of the compressor, its make-up, the blend with the untouched voice and the output level. */
 void Compressor::applyGains (float* const* x, int nc, int n, const float* db, bool multi) noexcept
 {
-    Row gains, part, level;
-    makeUp.fillRamp (gains, n);
-    for (int i = 0; i < n; ++i)
+    Row gains;
+    const bool muSmooth = makeUp.isSmoothing();
+    if (muSmooth)
+        makeUp.fillRamp (gains, n);
+    else
     {
-        const float total = db[i] + gains[i];
-        const float wet = fastDbToGain (total);
-        gains[i] = juce::exactlyEqual (total, 0.0f) ? 1.0f : wet;
+        const float mu = makeUp.getCurrent();
+        const Float4 vMu = four (mu);
+        int i = 0;
+        for (; i + 4 <= n; i += 4) store4 (gains.v + i, vMu);
+        for (; i < n; ++i) gains[i] = mu;
     }
-    if (! multi)                        // Multi has blended its bands already
+
     {
-        blend.fillRamp (part, n);
-        for (int i = 0; i < n; ++i)
+        const Float4 vOne = four (1.0f), vEps = four (1.0e-20f);
+        int i = 0;
+        for (; i + 4 <= n; i += 4)
         {
-            const float plain = 1.0f - part[i];
-            gains[i] = gains[i] + plain * (1.0f - gains[i]);
+            const Float4 total = load4 (db + i) + load4 (gains.v + i);
+            const Float4 wet = quickDbToGain (total);
+            store4 (gains.v + i, ifLarger (magnitude (total), vEps, wet, vOne));
+        }
+        for (; i < n; ++i)
+        {
+            const float total = db[i] + gains[i];
+            gains[i] = juce::exactlyEqual (total, 0.0f) ? 1.0f : fastDbToGain (total);
         }
     }
-    else for (int i = 0; i < n; ++i) gains[i] = gains[i] + 0.0f * (1.0f - gains[i]);
-    output.fillRamp (level, n);
-    for (int i = 0; i < n; ++i) gains[i] = level[i] * gains[i];
+
+    if (! multi)                        // Multi has blended its bands already
+    {
+        if (blend.isSmoothing())
+        {
+            Row part;
+            blend.fillRamp (part, n);
+            const Float4 vOne = four (1.0f);
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 vg = load4 (gains.v + i);
+                const Float4 plain = vOne - load4 (part.v + i);
+                store4 (gains.v + i, vg + plain * (vOne - vg));
+            }
+            for (; i < n; ++i) gains[i] = gains[i] + (1.0f - part[i]) * (1.0f - gains[i]);
+        }
+        else
+        {
+            const float b = blend.getCurrent();
+            if (! juce::exactlyEqual (b, 1.0f))
+            {
+                const float plain = 1.0f - b;
+                const Float4 vP = four (plain), vOne = four (1.0f);
+                int i = 0;
+                for (; i + 4 <= n; i += 4)
+                {
+                    const Float4 vg = load4 (gains.v + i);
+                    store4 (gains.v + i, vg + vP * (vOne - vg));
+                }
+                for (; i < n; ++i) gains[i] = gains[i] + plain * (1.0f - gains[i]);
+            }
+        }
+    }
+
+    if (output.isSmoothing())
+    {
+        Row level;
+        output.fillRamp (level, n);
+        int i = 0;
+        for (; i + 4 <= n; i += 4) store4 (gains.v + i, load4 (level.v + i) * load4 (gains.v + i));
+        for (; i < n; ++i) gains[i] *= level[i];
+    }
+    else
+    {
+        const float lv = output.getCurrent();
+        if (! juce::exactlyEqual (lv, 1.0f))
+        {
+            const Float4 vLv = four (lv);
+            int i = 0;
+            for (; i + 4 <= n; i += 4) store4 (gains.v + i, vLv * load4 (gains.v + i));
+            for (; i < n; ++i) gains[i] *= lv;
+        }
+    }
     for (int c = 0; c < nc; ++c) juce::FloatVectorOperations::multiply (x[c], gains, n);
 }
 
@@ -294,56 +425,127 @@ void Compressor::processMulti (juce::AudioBuffer<float>& io, int n, const Params
     const int nc = io.getNumChannels();
     const bool active = p.on && p.type == CompType::multi && p.amount > 0.0005f;
     const float goal = active ? 1.0f : 0.0f;
-    const float step = 1.0f / (float) (fs * 0.02);
+    const float step = multiStep;
 
-    for (int c = 0; c < 2; ++c) dry.copyFrom (c, 0, io, juce::jmin (c, nc - 1), 0, n);
-    juce::AudioBuffer<float> in (dry.getArrayOfWritePointers(), 2, n);
-    crossover.process (in, bandBuffers.data(), n);
+    // Pass ONLY nc channels directly (cuts mono crossover + 3-band UpDownCompressor CPU in half!)
+    crossover.process (io, bandBuffers.data(), n);
     auto addUp = [&] (int c, float* out)
     {
         const float* a = bandBuffers[0].getReadPointer (c);
         const float* b = bandBuffers[1].getReadPointer (c);
         const float* d = bandBuffers[2].getReadPointer (c);
-        Row total;
-        for (int i = 0; i < n; ++i) total[i] = a[i] + b[i] + d[i];
-        std::copy_n (total.v, n, out);
+        int i = 0;
+        for (; i + 4 <= n; i += 4) store4 (out + i, load4 (a + i) + load4 (b + i) + load4 (d + i));
+        for (; i < n; ++i) out[i] = a[i] + b[i] + d[i];
     };
     // the uncompressed voice with the phase of the bands, for Mix
     for (int c = 0; c < nc; ++c) addUp (c, dry.getWritePointer (c));
+
+    const bool paramsChanged = ! multiParamsValid || p.mode != cachedMultiMode
+                            || ! juce::exactlyEqual (p.amount, cachedMultiAmount)
+                            || ! juce::exactlyEqual (p.attack, cachedMultiAttack)
+                            || ! juce::exactlyEqual (p.release, cachedMultiRelease);
+    if (paramsChanged)
+    {
+        multiParamsValid = true;
+        cachedMultiMode = p.mode;
+        cachedMultiAmount = p.amount;
+        cachedMultiAttack = p.attack;
+        cachedMultiRelease = p.release;
+    }
     for (int b = 0; b < 3; ++b)
     {
-        juce::AudioBuffer<float> band (bandBuffers[(size_t) b].getArrayOfWritePointers(), 2, n);
-        bands[(size_t) b].setParams (bandParams (b, p));
+        juce::AudioBuffer<float> band (bandBuffers[(size_t) b].getArrayOfWritePointers(), nc, n);
+        if (paramsChanged) bands[(size_t) b].setParams (bandParams (b, p));
         bands[(size_t) b].process (band, n);
     }
 
     Row mixes, lifts, parts;
-    for (int i = 0; i < n; ++i)
-    {
-        multiMix = goal > multiMix ? juce::jmin (goal, multiMix + step) : juce::jmax (goal, multiMix - step);
-        mixes[i] = multiMix;
-    }
-    multiMakeUp.fillRamp (lifts, n);
-    for (int i = 0; i < n; ++i)
-    {
-        const float g = fastDbToGain (lifts[i]);
-        lifts[i] = juce::exactlyEqual (lifts[i], 0.0f) ? 1.0f : g;
-    }
-    if (p.type == CompType::multi) blend.fillRamp (parts, n);
-    else std::fill_n (parts.v, n, blend.getCurrent());
-    for (int c = 0; c < nc; ++c)
-    {
-        Row sum, plain;
-        addUp (c, sum);
-        std::copy_n (dry.getReadPointer (c), n, plain.v);
-        float* y = io.getWritePointer (c);
+    const bool steadyMix = juce::exactlyEqual (multiMix, goal);
+    if (! steadyMix)
         for (int i = 0; i < n; ++i)
         {
-            const float squeezed = lifts[i] * sum[i];
-            const float wet = plain[i] + parts[i] * (squeezed - plain[i]);
-            sum[i] = wet;
+            multiMix = goal > multiMix ? juce::jmin (goal, multiMix + step) : juce::jmax (goal, multiMix - step);
+            mixes[i] = multiMix;
         }
-        for (int i = 0; i < n; ++i) y[i] += mixes[i] * (sum[i] - y[i]);
+
+    const bool steadyLift = ! multiMakeUp.isSmoothing();
+    float liftConst = 1.0f;
+    if (steadyLift)
+    {
+        const float ldb = multiMakeUp.getCurrent();
+        liftConst = juce::exactlyEqual (ldb, 0.0f) ? 1.0f : fastDbToGain (ldb);
+    }
+    else
+    {
+        multiMakeUp.fillRamp (lifts, n);
+        const Float4 vOne = four (1.0f), vEps = four (1.0e-20f);
+        int i = 0;
+        for (; i + 4 <= n; i += 4)
+        {
+            const Float4 v = load4 (lifts.v + i);
+            store4 (lifts.v + i, ifLarger (magnitude (v), vEps, quickDbToGain (v), vOne));
+        }
+        for (; i < n; ++i)
+            lifts[i] = juce::exactlyEqual (lifts[i], 0.0f) ? 1.0f : fastDbToGain (lifts[i]);
+    }
+
+    const bool steadyPart = p.type != CompType::multi || ! blend.isSmoothing();
+    const float partConst = blend.getCurrent();
+    if (! steadyPart) blend.fillRamp (parts, n);
+
+    for (int c = 0; c < nc; ++c)
+    {
+        Row sum;
+        addUp (c, sum);
+        const float* plain = dry.getReadPointer (c);
+        float* y = io.getWritePointer (c);
+        if (steadyMix && steadyLift && steadyPart)
+        {
+            const float m = multiMix;
+            const Float4 vLift = four (liftConst), vPart = four (partConst), vMix = four (m);
+            int i = 0;
+            if (juce::exactlyEqual (m, 1.0f) && juce::exactlyEqual (partConst, 1.0f))
+            {
+                for (; i + 4 <= n; i += 4) store4 (y + i, vLift * load4 (sum.v + i));
+                for (; i < n; ++i) y[i] = liftConst * sum[i];
+            }
+            else if (juce::exactlyEqual (m, 1.0f))
+            {
+                for (; i + 4 <= n; i += 4)
+                {
+                    const Float4 vp = load4 (plain + i);
+                    store4 (y + i, vp + vPart * (vLift * load4 (sum.v + i) - vp));
+                }
+                for (; i < n; ++i) y[i] = plain[i] + partConst * (liftConst * sum[i] - plain[i]);
+            }
+            else
+            {
+                for (; i + 4 <= n; i += 4)
+                {
+                    const Float4 vp = load4 (plain + i);
+                    const Float4 wet = vp + vPart * (vLift * load4 (sum.v + i) - vp);
+                    const Float4 vy = load4 (y + i);
+                    store4 (y + i, vy + vMix * (wet - vy));
+                }
+                for (; i < n; ++i)
+                {
+                    const float wet = plain[i] + partConst * (liftConst * sum[i] - plain[i]);
+                    y[i] += m * (wet - y[i]);
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float l = steadyLift ? liftConst : lifts[i];
+                const float pt = steadyPart ? partConst : parts[i];
+                const float m = steadyMix ? multiMix : mixes[i];
+                const float wet = plain[i] + pt * (l * sum[i] - plain[i]);
+                y[i] += m * (wet - y[i]);
+            }
+        }
     }
 }
 

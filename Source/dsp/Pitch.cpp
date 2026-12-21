@@ -60,12 +60,19 @@ void SampleRing::reset() noexcept
 void SampleRing::write (const float* x, int n) noexcept
 {
     const auto size = (size_t) (mask + 1);
-    for (int i = 0; i < n; ++i)
+    int done = 0;
+    while (done < n)
     {
         const auto w = (size_t) (pos & mask);
-        data[w] = x[i];
-        if (w < kGuard) data[size + w] = x[i];
-        ++pos;
+        const int chunk = juce::jmin (n - done, (int) (size - w));
+        std::copy_n (x + done, chunk, data.data() + w);
+        if (w < (size_t) kGuard)
+        {
+            const int g = juce::jmin (chunk, (int) ((size_t) kGuard - w));
+            std::copy_n (x + done, g, data.data() + size + w);
+        }
+        pos += chunk;
+        done += chunk;
     }
 }
 
@@ -182,16 +189,15 @@ PitchTracker::Frame PitchTracker::at (double time) const noexcept
 
 void PitchTracker::process (const float* x, int n, MarkTrack& track) noexcept
 {
-    float filtered[64], darker[64];
+    alignas (16) float filtered[64], darker[64];
+    st::dsp::Biquad* const chain[3] { &highPass, &lowPass1, &lowPass2 };
     while (n > 0)
     {
         const int m = juce::jmin (n, 64, hop - sinceHop);
-        for (int i = 0; i < m; ++i)
-        {
-            const auto s = lowPass2.processSample (0, lowPass1.processSample (0, highPass.processSample (0, x[i])));
-            filtered[i] = (float) s;
-            darker[i] = (float) tilt.processSample (0, s);
-        }
+        std::copy_n (x, m, filtered);
+        st::dsp::Biquad::processCascade (chain, 3, filtered, m, 0);
+        std::copy_n (filtered, m, darker);
+        tilt.process (darker, m, 0);
         low.write (filtered, m);
         dark.write (darker, m);
         sinceHop += m;
@@ -338,13 +344,89 @@ void SampleRing::copy (int64_t first, int step, float* to, int count) const noex
 /** Normalised correlation of the low-passed signal around two positions. */
 float PitchTracker::correlate (int64_t a, int64_t b, int half, int step) const noexcept
 {
+    using namespace st::dsp;
+    const float* d = low.rawData();
+    const int64_t mask = low.ringMask();
+    const int64_t size = mask + 1;
+    int64_t ia = (a - half) & mask, ib = (b - half) & mask;
+    const int total = (2 * half) / step + 1;
     float sum = 0.0f, ea = 1.0e-12f, eb = 1.0e-12f;
-    for (int j = -half; j <= half; j += step)
+
+    if (step == 1)
     {
-        const float x = low.at (a + j), y = low.at (b + j);
+        Float4 vs = four (0.0f), va = four (0.0f), vb = four (0.0f);
+        int rem = total;
+        while (rem > 0)
+        {
+            const int run = juce::jmin (rem, (int) juce::jmin (size - ia, size - ib));
+            const float* pa = d + ia;
+            const float* pb = d + ib;
+            int i = 0;
+            for (; i + 4 <= run; i += 4)
+            {
+                const Float4 vx = load4 (pa + i), vy = load4 (pb + i);
+                vs += vx * vy;
+                va += vx * vx;
+                vb += vy * vy;
+            }
+            for (; i < run; ++i)
+            {
+                const float x = pa[i], y = pb[i];
+                sum += x * y; ea += x * x; eb += y * y;
+            }
+            ia = (ia + run) & mask;
+            ib = (ib + run) & mask;
+            rem -= run;
+        }
+        sum += (lane (vs, 0) + lane (vs, 1)) + (lane (vs, 2) + lane (vs, 3));
+        ea  += (lane (va, 0) + lane (va, 1)) + (lane (va, 2) + lane (va, 3));
+        eb  += (lane (vb, 0) + lane (vb, 1)) + (lane (vb, 2) + lane (vb, 3));
+        return sum / std::sqrt (ea * eb);
+    }
+
+   #if defined (__aarch64__) || defined (__ARM_NEON)
+    if (step == 2)
+    {
+        float32x4_t vs = vdupq_n_f32 (0.0f), va = vs, vb = vs;
+        int rem = total;
+        while (rem > 0)
+        {
+            const int run = juce::jmin (rem, (int) juce::jmin ((size - ia + 1) / 2, (size - ib + 1) / 2));
+            const float* pa = d + ia;
+            const float* pb = d + ib;
+            int i = 0;
+            for (; i + 4 <= run; i += 4)
+            {
+                const float32x4_t vx = vld2q_f32 (pa + 2 * i).val[0];
+                const float32x4_t vy = vld2q_f32 (pb + 2 * i).val[0];
+                vs = vfmaq_f32 (vs, vx, vy);
+                va = vfmaq_f32 (va, vx, vx);
+                vb = vfmaq_f32 (vb, vy, vy);
+            }
+            for (; i < run; ++i)
+            {
+                const float x = pa[2 * i], y = pb[2 * i];
+                sum += x * y; ea += x * x; eb += y * y;
+            }
+            ia = (ia + (int64_t) run * 2) & mask;
+            ib = (ib + (int64_t) run * 2) & mask;
+            rem -= run;
+        }
+        sum += vaddvq_f32 (vs);
+        ea  += vaddvq_f32 (va);
+        eb  += vaddvq_f32 (vb);
+        return sum / std::sqrt (ea * eb);
+    }
+   #endif
+
+    for (int i = 0; i < total; ++i)
+    {
+        const float x = d[ia], y = d[ib];
         sum += x * y;
         ea += x * x;
         eb += y * y;
+        ia = (ia + step) & mask;
+        ib = (ib + step) & mask;
     }
     return sum / std::sqrt (ea * eb);
 }
@@ -400,10 +482,30 @@ void PitchTracker::placeMarks (MarkTrack& track) noexcept
             const int step = juce::jmax (1, juce::jmin (decimation / 2, period / 24));
             float strongest = 1.0e-9f;
             for (int64_t i = centre - half; i <= centre + half; i += step) strongest = juce::jmax (strongest, std::abs (low.at (i)));
-            auto score = [&] (int offset)
+            auto scoreRaw = [&] (int offset)
             {
                 const float s = correlate (last, centre + offset, half, step);
                 return s + 0.06f * std::abs (low.at (centre + offset)) / strongest - 0.10f * std::abs ((float) offset) / (float) range;
+            };
+            constexpr int kCacheMax = 512;
+            const int cacheBase = -range - 1;
+            const int cacheSpan = 2 * range + 3;
+            float cachedScore[kCacheMax];
+            uint8_t hasScore[kCacheMax];
+            const bool useCache = cacheSpan <= kCacheMax;
+            if (useCache) std::fill_n (hasScore, cacheSpan, (uint8_t) 0);
+            auto score = [&] (int offset)
+            {
+                if (useCache)
+                {
+                    const int idx = offset - cacheBase;
+                    if (idx >= 0 && idx < cacheSpan)
+                    {
+                        if (! hasScore[idx]) { cachedScore[idx] = scoreRaw (offset); hasScore[idx] = 1; }
+                        return cachedScore[idx];
+                    }
+                }
+                return scoreRaw (offset);
             };
             int best = 0;
             float top = -10.0f;
@@ -440,6 +542,7 @@ void PsolaVoice::reset() noexcept
 
 float PsolaVoice::loudness (const SampleRing& ring, const Mark& m, double spacing) const noexcept
 {
+    using namespace st::dsp;
     // the grain at about 24 kHz
     const int step = juce::jmax (1, juce::roundToInt (fs / 24000.0));
     const int left = juce::jlimit (4, 510, (int) (m.left / (float) step)), right = juce::jlimit (4, 510, (int) (m.right / (float) step));
@@ -448,21 +551,62 @@ float PsolaVoice::loudness (const SampleRing& ring, const Mark& m, double spacin
     for (int i = 0; i < 4 && centre + (int64_t) right * step >= ring.end(); ++i) centre -= juce::jmax (1, (int) m.left);   // not recorded yet: one period earlier
     if (centre + (int64_t) right * step >= ring.end() || centre - (int64_t) left * step < 0) return balance;
 
-    std::array<float, 1024> grain;
+    alignas (16) std::array<float, 1024> grain;
     float source = 1.0e-12f, sum = 0.0f;
-    for (int i = 0; i < size; ++i)
+    // Left half: j = -left .. -1, cos(pi * j / left) starts at -1 and rotates by +pi / left
     {
-        const int j = i - left;
-        const float x = ring.at (centre + (int64_t) j * step);
-        const float w = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) j / (float) (j < 0 ? left : right));
-        grain[(size_t) i] = w * x;
-        source += w * x * x;
+        const double ang = kPi / (double) left;
+        const double dc = std::cos (ang), ds = std::sin (ang);
+        double c = -1.0, s = 0.0;
+        for (int i = 0; i < left; ++i)
+        {
+            const float x = ring.at (centre + (int64_t) (i - left) * step);
+            const float w = 0.5f + 0.5f * (float) c;
+            grain[(size_t) i] = w * x;
+            source += w * x * x;
+            const double nc = c * dc - s * ds;
+            s = s * dc + c * ds;
+            c = nc;
+        }
+    }
+    // Centre: j = 0, w = 1.0f
+    {
+        const float x = ring.at (centre);
+        grain[(size_t) left] = x;
+        source += x * x;
+    }
+    // Right half: j = 1 .. right, cos(pi * j / right) starts at cos(pi / right)
+    {
+        const double ang = kPi / (double) right;
+        const double dc = std::cos (ang), ds = std::sin (ang);
+        double c = dc, s = ds;
+        for (int j = 1; j <= right; ++j)
+        {
+            const float x = ring.at (centre + (int64_t) j * step);
+            const float w = 0.5f + 0.5f * (float) c;
+            grain[(size_t) (left + j)] = w * x;
+            source += w * x * x;
+            const double nc = c * dc - s * ds;
+            s = s * dc + c * ds;
+            c = nc;
+        }
     }
     // power of the grains laid over each other: their autocorrelation at every multiple of the spacing
     for (int shift = 0; shift < size; shift += lag)
     {
-        float r = 0.0f;
-        for (int i = shift; i < size; ++i) r += grain[(size_t) i] * grain[(size_t) (i - shift)];
+        const float* a = grain.data() + shift;
+        const float* b = grain.data();
+        const int len = size - shift;
+        Float4 v0 = four (0.0f), v1 = four (0.0f);
+        int i = 0;
+        for (; i + 8 <= len; i += 8)
+        {
+            v0 += load4 (a + i)     * load4 (b + i);
+            v1 += load4 (a + i + 4) * load4 (b + i + 4);
+        }
+        v0 += v1;
+        float r = (lane (v0, 0) + lane (v0, 1)) + (lane (v0, 2) + lane (v0, 3));
+        for (; i < len; ++i) r += a[i] * b[i];
         sum += shift == 0 ? r : 2.0f * r;
     }
     if (source < 1.0e-8f) return balance;
@@ -479,7 +623,10 @@ void PsolaVoice::remove (int index) noexcept
 
 void PsolaVoice::mix (const SampleRing& ring, double t0, float* out, int n) noexcept
 {
+    using namespace st::dsp;
     const double lastReadable = (double) ring.end() - 5.0;
+    const float* const ringData = ring.rawData();
+    const int64_t mask = ring.ringMask();
     for (int g = numGrains; --g >= 0;)
     {
         const Grain& grain = grains[(size_t) g];
@@ -489,38 +636,223 @@ void PsolaVoice::mix (const SampleRing& ring, double t0, float* out, int n) noex
         const int first = juce::jmax (0, (int) std::ceil (grain.time - grain.left - t0));
         const int last = juce::jmin (n - 1, (int) std::floor (end - t0));
         const int centre = (int) std::ceil (grain.time - t0);
+        const bool steady = juce::exactlyEqual (grain.rate, 1.0f);
 
         auto run = [&] (int a, int b, float half)
         {
             if (b < a) return;
+            double position = grain.source + (t0 + a - grain.time) * grain.rate;
+            if (position > lastReadable) return;
+            int endIdx = b;
+            if (position + (double) (b - a) * grain.rate > lastReadable)
+            {
+                endIdx = juce::jmin (b, a + (int) std::floor ((lastReadable - position) / grain.rate));
+                while (endIdx > a && position + (double) (endIdx - a) * grain.rate > lastReadable) --endIdx;
+                while (endIdx < b && position + (double) (endIdx + 1 - a) * grain.rate <= lastReadable) ++endIdx;
+            }
             // raised cosine, turned sample by sample
-            const double step = st::dsp::kPi / half;
+            const double step = kPi / half;
             const double angle = (t0 + a - grain.time) * step;
             float c = (float) std::cos (angle), s = (float) std::sin (angle);
             const float dc = (float) std::cos (step), ds = (float) std::sin (step);
-            double position = grain.source + (t0 + a - grain.time) * grain.rate;
-            const bool steady = juce::exactlyEqual (grain.rate, 1.0f);
-            auto whole = (int64_t) std::floor (position);
-            const float* k = SampleRing::kernel ((float) (position - (double) whole));
-            for (int i = a; i <= b; ++i)
+            const float gain = grain.gain;
+
+            if (steady)
             {
-                const float w = 0.5f + 0.5f * c;
-                float x = 0.0f;
-                if (position <= lastReadable)
+                auto whole = (int64_t) std::floor (position);
+                const float* k = SampleRing::kernel ((float) (position - (double) whole));
+                const Float4 kLo = load4 (k), kHi = load4 (k + 4);
+                const size_t base0 = (size_t) ((whole - 3) & mask);
+                const int count = endIdx - a + 1;
+                if (base0 + (size_t) (count - 1) <= (size_t) mask)
                 {
-                    if (! steady)
+                    const Float4 vk0 = four (k[0]), vk1 = four (k[1]), vk2 = four (k[2]), vk3 = four (k[3]);
+                    const Float4 vk4 = four (k[4]), vk5 = four (k[5]), vk6 = four (k[6]), vk7 = four (k[7]);
+                    const Float4 vgain = four (gain);
+                    const float* d = ringData + base0;
+                    int i = a;
+                    for (; i + 3 <= endIdx; i += 4, d += 4)
                     {
-                        whole = (int64_t) std::floor (position);
-                        k = SampleRing::kernel ((float) (position - (double) whole));
+                        alignas (16) float w4[4];
+                        for (int j = 0; j < 4; ++j)
+                        {
+                            w4[j] = 0.5f + 0.5f * c;
+                            const float nc = c * dc - s * ds;
+                            s = s * dc + c * ds;
+                            c = nc;
+                        }
+                        Float4 vx = load4 (d)     * vk0 + load4 (d + 1) * vk1;
+                        vx       += load4 (d + 2) * vk2 + load4 (d + 3) * vk3;
+                        vx       += load4 (d + 4) * vk4 + load4 (d + 5) * vk5;
+                        vx       += load4 (d + 6) * vk6 + load4 (d + 7) * vk7;
+                        store4 (out + i, load4 (out + i) + vgain * load4 (w4) * vx);
                     }
-                    x = ring.readAt (whole, k);
+                    for (; i <= endIdx; ++i, ++d)
+                    {
+                        const float w = 0.5f + 0.5f * c;
+                        const Float4 p = load4 (d) * kLo + load4 (d + 4) * kHi;
+                        const float x = (lane (p, 0) + lane (p, 1)) + (lane (p, 2) + lane (p, 3));
+                        out[i] += gain * w * x;
+                        const float nc = c * dc - s * ds;
+                        s = s * dc + c * ds;
+                        c = nc;
+                    }
                 }
-                out[i] += grain.gain * w * x;
-                const float nc = c * dc - s * ds;
-                s = s * dc + c * ds;
-                c = nc;
-                position += grain.rate;
-                ++whole;
+                else
+                {
+                    for (int i = a; i <= endIdx; ++i)
+                    {
+                        const float w = 0.5f + 0.5f * c;
+                        const float* d = ringData + (size_t) ((whole - 3) & mask);
+                        const Float4 p = load4 (d) * kLo + load4 (d + 4) * kHi;
+                        const float x = (lane (p, 0) + lane (p, 1)) + (lane (p, 2) + lane (p, 3));
+                        out[i] += gain * w * x;
+                        const float nc = c * dc - s * ds;
+                        s = s * dc + c * ds;
+                        c = nc;
+                        ++whole;
+                    }
+                }
+            }
+            else
+            {
+                const float rate = grain.rate;
+                for (int i = a; i <= endIdx; ++i)
+                {
+                    const float w = 0.5f + 0.5f * c;
+                    const auto whole = (int64_t) std::floor (position);
+                    const float* k = SampleRing::kernel ((float) (position - (double) whole));
+                    const float x = ring.readAt (whole, k);
+                    out[i] += gain * w * x;
+                    const float nc = c * dc - s * ds;
+                    s = s * dc + c * ds;
+                    c = nc;
+                    position += rate;
+                }
+            }
+        };
+        run (first, juce::jmin (last, centre - 1), grain.left);
+        run (juce::jmax (first, centre), last, grain.right);
+    }
+}
+
+void PsolaVoice::mixStereo (const SampleRing& leftRing, const SampleRing& rightRing, double t0, float* outL, float* outR, int n) noexcept
+{
+    using namespace st::dsp;
+    const double lastReadable = (double) std::min (leftRing.end(), rightRing.end()) - 5.0;
+    const float* const dataL = leftRing.rawData();
+    const float* const dataR = rightRing.rawData();
+    const int64_t mask = leftRing.ringMask();
+    for (int g = numGrains; --g >= 0;)
+    {
+        const Grain& grain = grains[(size_t) g];
+        const double end = grain.time + grain.right;
+        if (end <= t0) { remove (g); continue; }
+
+        const int first = juce::jmax (0, (int) std::ceil (grain.time - grain.left - t0));
+        const int last = juce::jmin (n - 1, (int) std::floor (end - t0));
+        const int centre = (int) std::ceil (grain.time - t0);
+        const bool steady = juce::exactlyEqual (grain.rate, 1.0f);
+
+        auto run = [&] (int a, int b, float half)
+        {
+            if (b < a) return;
+            double position = grain.source + (t0 + a - grain.time) * grain.rate;
+            if (position > lastReadable) return;
+            int endIdx = b;
+            if (position + (double) (b - a) * grain.rate > lastReadable)
+            {
+                endIdx = juce::jmin (b, a + (int) std::floor ((lastReadable - position) / grain.rate));
+                while (endIdx > a && position + (double) (endIdx - a) * grain.rate > lastReadable) --endIdx;
+                while (endIdx < b && position + (double) (endIdx + 1 - a) * grain.rate <= lastReadable) ++endIdx;
+            }
+            const double step = kPi / half;
+            const double angle = (t0 + a - grain.time) * step;
+            float c = (float) std::cos (angle), s = (float) std::sin (angle);
+            const float dc = (float) std::cos (step), ds = (float) std::sin (step);
+            const float gain = grain.gain;
+
+            if (steady)
+            {
+                auto whole = (int64_t) std::floor (position);
+                const float* k = SampleRing::kernel ((float) (position - (double) whole));
+                const Float4 kLo = load4 (k), kHi = load4 (k + 4);
+                const size_t base0 = (size_t) ((whole - 3) & mask);
+                const int count = endIdx - a + 1;
+                if (base0 + (size_t) (count - 1) <= (size_t) mask)
+                {
+                    const Float4 vk0 = four (k[0]), vk1 = four (k[1]), vk2 = four (k[2]), vk3 = four (k[3]);
+                    const Float4 vk4 = four (k[4]), vk5 = four (k[5]), vk6 = four (k[6]), vk7 = four (k[7]);
+                    const Float4 vgain = four (gain);
+                    const float* dL = dataL + base0;
+                    const float* dR = dataR + base0;
+                    int i = a;
+                    for (; i + 3 <= endIdx; i += 4, dL += 4, dR += 4)
+                    {
+                        alignas (16) float w4[4];
+                        for (int j = 0; j < 4; ++j)
+                        {
+                            w4[j] = 0.5f + 0.5f * c;
+                            const float nc = c * dc - s * ds;
+                            s = s * dc + c * ds;
+                            c = nc;
+                        }
+                        const Float4 vgw = vgain * load4 (w4);
+                        Float4 vxL = load4 (dL)     * vk0 + load4 (dL + 1) * vk1;
+                        vxL       += load4 (dL + 2) * vk2 + load4 (dL + 3) * vk3;
+                        vxL       += load4 (dL + 4) * vk4 + load4 (dL + 5) * vk5;
+                        vxL       += load4 (dL + 6) * vk6 + load4 (dL + 7) * vk7;
+                        Float4 vxR = load4 (dR)     * vk0 + load4 (dR + 1) * vk1;
+                        vxR       += load4 (dR + 2) * vk2 + load4 (dR + 3) * vk3;
+                        vxR       += load4 (dR + 4) * vk4 + load4 (dR + 5) * vk5;
+                        vxR       += load4 (dR + 6) * vk6 + load4 (dR + 7) * vk7;
+                        store4 (outL + i, load4 (outL + i) + vgw * vxL);
+                        store4 (outR + i, load4 (outR + i) + vgw * vxR);
+                    }
+                    for (; i <= endIdx; ++i, ++dL, ++dR)
+                    {
+                        const float gw = gain * (0.5f + 0.5f * c);
+                        const Float4 pL = load4 (dL) * kLo + load4 (dL + 4) * kHi;
+                        const Float4 pR = load4 (dR) * kLo + load4 (dR + 4) * kHi;
+                        outL[i] += gw * ((lane (pL, 0) + lane (pL, 1)) + (lane (pL, 2) + lane (pL, 3)));
+                        outR[i] += gw * ((lane (pR, 0) + lane (pR, 1)) + (lane (pR, 2) + lane (pR, 3)));
+                        const float nc = c * dc - s * ds;
+                        s = s * dc + c * ds;
+                        c = nc;
+                    }
+                }
+                else
+                {
+                    for (int i = a; i <= endIdx; ++i)
+                    {
+                        const float gw = gain * (0.5f + 0.5f * c);
+                        const size_t base = (size_t) ((whole - 3) & mask);
+                        const Float4 pL = load4 (dataL + base) * kLo + load4 (dataL + base + 4) * kHi;
+                        const Float4 pR = load4 (dataR + base) * kLo + load4 (dataR + base + 4) * kHi;
+                        outL[i] += gw * ((lane (pL, 0) + lane (pL, 1)) + (lane (pL, 2) + lane (pL, 3)));
+                        outR[i] += gw * ((lane (pR, 0) + lane (pR, 1)) + (lane (pR, 2) + lane (pR, 3)));
+                        const float nc = c * dc - s * ds;
+                        s = s * dc + c * ds;
+                        c = nc;
+                        ++whole;
+                    }
+                }
+            }
+            else
+            {
+                const float rate = grain.rate;
+                for (int i = a; i <= endIdx; ++i)
+                {
+                    const float gw = gain * (0.5f + 0.5f * c);
+                    const auto whole = (int64_t) std::floor (position);
+                    const float* k = SampleRing::kernel ((float) (position - (double) whole));
+                    outL[i] += gw * leftRing.readAt (whole, k);
+                    outR[i] += gw * rightRing.readAt (whole, k);
+                    const float nc = c * dc - s * ds;
+                    s = s * dc + c * ds;
+                    c = nc;
+                    position += rate;
+                }
             }
         };
         run (first, juce::jmin (last, centre - 1), grain.left);

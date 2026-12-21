@@ -93,7 +93,12 @@ private:
         void bind (juce::AudioProcessorValueTreeState&);
     } refs;
 
-    bool prepared = false, wasPlaying = false;
+    st::params::ChangeWatcher watcher { apvts };
+    stvox::EngineSettings cachedSettings;
+    double cachedBpm = -1.0;
+    bool settingsValid = false;
+    std::atomic<bool> prepared { false };
+    bool wasPlaying = false;
     std::atomic<double> bpm { 120.0 };
 
     stvox::Engine::Routing wantedRouting() const noexcept;

@@ -260,7 +260,7 @@ Engine::Routing StVoxProcessor::wantedRouting() const noexcept
 
 void StVoxProcessor::applyPendingChanges()
 {
-    if (! prepared) return;
+    if (! prepared.load (std::memory_order_acquire)) return;
     if (const auto r = wantedRouting(); ! (r == engine.getRouting()))
     {
         suspendProcessing (true);
@@ -455,8 +455,9 @@ void StVoxProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     juce::ignoreUnused (samplesPerBlock);
     prepareShell (sampleRate);
     engine.prepare (sampleRate, kChunk, wantedRouting());
-    prepared = true;
+    settingsValid = false;
     wasPlaying = false;
+    prepared.store (true, std::memory_order_release);
     setLatencySamples (engine.getLatencySamples());
 }
 
@@ -470,10 +471,48 @@ void StVoxProcessor::handleMidi (const juce::MidiMessage& m) noexcept
 
 void StVoxProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
-    juce::ScopedNoDenormals noDenormals;
+    st::dsp::FastNoDenormals noDenormals;
+    if (! prepared.load (std::memory_order_acquire))
+    {
+        buffer.clear();
+        midi.clear();
+        return;
+    }
     const int total = buffer.getNumSamples();
     const int ins = getMainBusNumInputChannels(), outs = getMainBusNumOutputChannels();
-    if (buffer.getNumChannels() == 0 || ins == 0 || outs == 0) return;
+    if (total <= 0 || buffer.getNumChannels() == 0 || ins == 0 || outs == 0)
+    {
+        midi.clear();
+        return;
+    }
+
+    // Fast SIMD check: sanitize non-finite input samples only if any exist (prevents IIR NaN latch)
+    {
+        const int inCh = juce::jmin (2, ins, buffer.getNumChannels());
+        using namespace st::dsp;
+        const Float4 maxV = four (std::numeric_limits<float>::max());
+        for (int c = 0; c < inCh; ++c)
+        {
+            float* p = buffer.getWritePointer (c);
+            Float4 acc = four (0.0f);
+            int i = 0;
+            for (; i + 4 <= total; i += 4) acc = acc + load4 (p + i);
+            bool bad = ! (std::abs (lane (acc, 0) + lane (acc, 1) + lane (acc, 2) + lane (acc, 3)) <= std::numeric_limits<float>::max());
+            for (; ! bad && i < total; ++i)
+                if (! (std::abs (p[i]) <= std::numeric_limits<float>::max())) bad = true;
+            if (bad)
+            {
+                int j = 0;
+                for (; j + 4 <= total; j += 4)
+                {
+                    const Float4 v = load4 (p + j);
+                    store4 (p + j, ifLarger (magnitude (v), maxV, four (0.0f), ifLarger (maxV, magnitude (v) * four (0.0f), v, four (0.0f))));
+                }
+                for (; j < total; ++j)
+                    if (! (std::abs (p[j]) <= std::numeric_limits<float>::max())) p[j] = 0.0f;
+            }
+        }
+    }
 
     bool playing = false;
     if (auto* head = getPlayHead())
@@ -483,30 +522,41 @@ void StVoxProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             playing = position->getIsPlaying();
         }
 
-    auto settings = readSettings();
-    if (wasPlaying && ! playing) engine.harmonizer.playbackStopped (settings.harmonies);
+    const double curBpm = bpm.load (std::memory_order_relaxed);
+    if (! settingsValid || watcher.take() || ! juce::exactlyEqual (curBpm, cachedBpm))
+    {
+        cachedSettings = readSettings();
+        cachedBpm = curBpm;
+        settingsValid = true;
+    }
+    if (wasPlaying && ! playing) engine.harmonizer.playbackStopped (cachedSettings.harmonies);
     wasPlaying = playing;
 
+    const bool stereoOut = outs > 1 && buffer.getNumChannels() > 1;
+    const bool stereoIn  = ins > 1 && buffer.getNumChannels() > 1;
     auto event = midi.cbegin();
     for (int start = 0; start < total; start += kChunk)
     {
         const int n = juce::jmin (kChunk, total - start);
         for (; event != midi.cend() && (*event).samplePosition < start + n; ++event) handleMidi ((*event).getMessage());
-        if (start > 0) settings = readSettings();
+        if (start > 0 && watcher.take()) cachedSettings = readSettings();
 
-        float l[kChunk], r[kChunk];
-        std::copy_n (buffer.getReadPointer (0, start), n, l);
-        std::copy_n (buffer.getReadPointer (ins > 1 && buffer.getNumChannels() > 1 ? 1 : 0, start), n, r);
-        engine.process (l, r, n, settings);
-        if (outs > 1 && buffer.getNumChannels() > 1)
+        if (stereoOut)
         {
-            buffer.copyFrom (0, start, l, n);
-            buffer.copyFrom (1, start, r, n);
+            float* l = buffer.getWritePointer (0, start);
+            float* r = buffer.getWritePointer (1, start);
+            if (! stereoIn) std::copy_n (l, n, r);
+            engine.process (l, r, n, cachedSettings);
         }
         else
         {
-            for (int i = 0; i < n; ++i) l[i] = 0.5f * (l[i] + r[i]);
-            buffer.copyFrom (0, start, l, n);
+            float l[kChunk], r[kChunk];
+            const float* in0 = buffer.getReadPointer (0, start);
+            std::copy_n (in0, n, l);
+            std::copy_n (stereoIn ? buffer.getReadPointer (1, start) : in0, n, r);
+            engine.process (l, r, n, cachedSettings);
+            float* out0 = buffer.getWritePointer (0, start);
+            for (int i = 0; i < n; ++i) out0[i] = 0.5f * (l[i] + r[i]);
         }
     }
     for (; event != midi.cend(); ++event) handleMidi ((*event).getMessage());

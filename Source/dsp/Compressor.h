@@ -75,6 +75,20 @@ private:
 
     int frameCount = 0, framePeriod = 192;
     float frameIn = 0.0f, frameOut = 0.0f, frameGr = 0.0f;
+
+    // cached coefficients (avoid per-block std::pow / std::exp)
+    float glideCoeff = 0.1f, optoRmsCoeff = 0.01f, fetRmsCoeff = 0.02f, optoPeakRelCoeff = 0.002f, fetPeakRelCoeff = 0.005f;
+    float multiStep = 0.001f;
+    float lastOutputDb = 1.0e9f, cachedOutputGain = 1.0f;
+    bool ballisticsValid = false;
+    CompType cachedBalType = CompType::opto;
+    bool cachedBalLimit = false;
+    float cachedBalAttack = -1.0f, cachedBalRelease = -1.0f;
+    float cachedFetAttack = 0.0f, cachedFetRelease = 0.0f;
+    float cachedFastAttack = 0.0f, cachedFastRelease = 0.0f, cachedSlowAttack = 0.0f, cachedSlowRelease = 0.0f;
+    bool multiParamsValid = false;
+    int cachedMultiMode = -1;
+    float cachedMultiAmount = -1.0f, cachedMultiAttack = -1.0f, cachedMultiRelease = -1.0f;
 };
 
 } // namespace stvox

@@ -25,6 +25,10 @@ public:
 
 private:
     double fs = 48000.0;
+    // the gains and coefficient of the last settings (the same values as working them out every block)
+    double cachedFs = -1.0;
+    float cachedOpenDb = 0.0f, cachedCloseDb = 0.0f, cachedDepthDb = 0.0f, cachedReleaseMs = 0.0f;
+    float cachedOpenAt = 0.0f, cachedCloseAt = 0.0f, cachedShut = 0.0f, cachedRelease = 0.0f;
     st::dsp::OnePole detectorCut;
     float envelope = 0.0f, gain = 1.0f;
     bool open = true;
@@ -55,6 +59,8 @@ public:
 
 private:
     double fs = 48000.0;
+    double coeffFs = -1.0;
+    float averageCoeff = 0.0f, gainAttackCoeff = 0.0f, gainReleaseCoeff = 0.0f;
     st::dsp::Svf bandLow, bandHigh, bell;
     float bandEnv = 0.0f, fullEnv = 0.0f, reduction = 0.0f;      // envelopes: mean squares
     float lastLow = 0.0f, lastHigh = 0.0f, applied = 0.0f;
@@ -78,6 +84,7 @@ public:
 
 private:
     double fs = 48000.0;
+    float cachedCeilingDb = 1.0e9f, cachedCeiling = 1.0f;
     int lookahead = 48, pos = 0;
     std::array<std::vector<float>, 2> delay;
     std::vector<float> wanted;          // gain each sample in the look-ahead needs

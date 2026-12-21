@@ -11,6 +11,7 @@ void Harmonizer::prepare (double sampleRate)
     for (auto* pair : { &lowCut, &highCut })
         for (auto& f : *pair) f.prepare (2);
     lastLow = lastHigh = -1.0f;
+    levelDecay64 = std::exp (-64.0f / (float) (fs * 0.15));
     reset();
 }
 
@@ -243,19 +244,48 @@ void Harmonizer::process (const float* in, int n, const MarkTrack& source, int m
         const float panGoal = juce::jlimit (-1.0f, 1.0f, voice.pan * p.width);
         const float p1 = s.pan + juce::jmin (1.0f, (float) n / (float) (fs * 0.02)) * (panGoal - s.pan);
         const auto [l0, r0] = st::dsp::equalPowerPan (s.pan);
-        const auto [l1, r1] = st::dsp::equalPowerPan (p1);
         float peak = 0.0f;
-        for (int i = 0; i < n; ++i)
+        if (juce::exactlyEqual (g1, s.gain) && juce::exactlyEqual (p1, s.pan))
         {
-            const float a = (float) (i + 1) / (float) n;
-            const float x = mono[i] * (s.gain + a * (g1 - s.gain));
-            peak = juce::jmax (peak, std::abs (x));
-            outL[i] += x * (l0 + a * (l1 - l0));
-            outR[i] += x * (r0 + a * (r1 - r0));
+            using namespace st::dsp;
+            const float g = g1, gL = g * l0, gR = g * r0;
+            const Float4 vg = four (g), vL = four (gL), vR = four (gR);
+            Float4 vpeak = four (0.0f);
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 xm = load4 (mono + i);
+                vpeak = larger (vpeak, magnitude (xm * vg));
+                store4 (outL + i, load4 (outL + i) + xm * vL);
+                store4 (outR + i, load4 (outR + i) + xm * vR);
+            }
+            peak = juce::jmax (juce::jmax (lane (vpeak, 0), lane (vpeak, 1)), juce::jmax (lane (vpeak, 2), lane (vpeak, 3)));
+            for (; i < n; ++i)
+            {
+                const float x = mono[i] * g;
+                peak = juce::jmax (peak, std::abs (x));
+                outL[i] += mono[i] * gL;
+                outR[i] += mono[i] * gR;
+            }
+        }
+        else
+        {
+            const auto [l1, r1] = st::dsp::equalPowerPan (p1);
+            const float invN = 1.0f / (float) n;
+            const float dg = (g1 - s.gain) * invN, dl = (l1 - l0) * invN, dr = (r1 - r0) * invN;
+            for (int i = 0; i < n; ++i)
+            {
+                const float step = (float) (i + 1);
+                const float x = mono[i] * (s.gain + step * dg);
+                peak = juce::jmax (peak, std::abs (x));
+                outL[i] += x * (l0 + step * dl);
+                outR[i] += x * (r0 + step * dr);
+            }
         }
         s.gain = g1;
         s.pan = p1;
-        s.level = juce::jmax (peak, s.level * std::exp (-(float) n / (float) (fs * 0.15)));
+        const float decay = n == 64 ? levelDecay64 : std::exp (-(float) n / (float) (fs * 0.15));
+        s.level = juce::jmax (peak, s.level * decay);
         meterLevel[(size_t) v] = s.level;
         if (s.level < 1.0e-4f) meterNote[(size_t) v] = 0.0f;
     }
@@ -274,12 +304,12 @@ void Harmonizer::process (const float* in, int n, const MarkTrack& source, int m
         highCut[0].setParameters (st::dsp::BiquadType::lowPass, fs, f, 0.5412);
         highCut[1].setParameters (st::dsp::BiquadType::lowPass, fs, f, 1.3066);
     }
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        float* x = ch == 0 ? outL : outR;
-        if (lastLow > 20.5f) for (auto& f : lowCut) for (int i = 0; i < n; ++i) x[i] = f.processSample (ch, x[i]);
-        if (lastHigh < 19900.0f) for (auto& f : highCut) for (int i = 0; i < n; ++i) x[i] = f.processSample (ch, x[i]);
-    }
+    st::dsp::Biquad* chain[4];
+    int chainCount = 0;
+    if (lastLow > 20.5f)     { chain[chainCount++] = &lowCut[0];  chain[chainCount++] = &lowCut[1]; }
+    if (lastHigh < 19900.0f) { chain[chainCount++] = &highCut[0]; chain[chainCount++] = &highCut[1]; }
+    if (chainCount > 0)
+        st::dsp::Biquad::processCascade (chain, chainCount, outL, outR, n);
 }
 
 } // namespace stvox

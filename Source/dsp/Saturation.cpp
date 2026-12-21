@@ -33,31 +33,50 @@ namespace
         }
     }
 
-    /** raw (type, x[i]) for a block. */
+    /** raw (type, x[i]) for a block (4-wide SIMD). */
     void shapeBlock (SatType type, float* x, int n) noexcept
     {
+        int i = 0;
         switch (type)
         {
             case SatType::tape:
-                for (int i = 0; i < n; ++i) x[i] = quickTanh (x[i]);
+                for (; i + 4 <= n; i += 4) store4 (x + i, quickTanh (load4 (x + i)));
+                for (; i < n; ++i) x[i] = quickTanh (x[i]);
                 break;
             case SatType::tube:
             {
                 constexpr float bias = 0.42f;
-                const float t = 0.39693043f;
-                for (int i = 0; i < n; ++i) x[i] = (quickTanh (0.85f * x[i] + bias) - t) / (0.85f * (1.0f - t * t));
+                constexpr float t = 0.39693043f;
+                constexpr float invScale = 1.0f / (0.85f * (1.0f - t * t));
+                const Float4 v085 = four (0.85f), vBias = four (bias), vT = four (t), vInv = four (invScale);
+                for (; i + 4 <= n; i += 4)
+                    store4 (x + i, (quickTanh (v085 * load4 (x + i) + vBias) - vT) * vInv);
+                for (; i < n; ++i) x[i] = (quickTanh (0.85f * x[i] + bias) - t) * invScale;
                 break;
             }
             case SatType::digital:
             default:
-                for (int i = 0; i < n; ++i)
+            {
+                const Float4 v08 = four (0.8f), v12 = four (1.2f), vInv08 = four (1.25f), vOne = four (1.0f), vZero = four (0.0f);
+                for (; i + 4 <= n; i += 4)
+                {
+                    const Float4 u = load4 (x + i);
+                    const Float4 a = magnitude (u);
+                    const Float4 d = a - v08;
+                    const Float4 bent = a - (d * d) * vInv08;
+                    const Float4 y = ifLarger (a, v12, vOne, bent);
+                    const Float4 over = ifLarger (vZero, u, -y, y);
+                    store4 (x + i, ifLarger (a, v08, over, u));
+                }
+                for (; i < n; ++i)
                 {
                     const float u = x[i], a = std::abs (u);
-                    const float bent = a - (a - 0.8f) * (a - 0.8f) / 0.8f, y = a >= 1.2f ? 1.0f : bent;
+                    const float bent = a - (a - 0.8f) * (a - 0.8f) * 1.25f, y = a >= 1.2f ? 1.0f : bent;
                     const float over = u < 0.0f ? -y : y;
                     x[i] = a <= 0.8f ? u : over;
                 }
                 break;
+            }
         }
     }
 
@@ -128,6 +147,9 @@ void Saturation::prepare (double sampleRate, int maxBlock)
     engaged.prepare (fs, 8.0);
     wet.setSize (2, maxBlock);
     lastSplit = 0.0f;
+    invTypeFade = 1.0f / (float) (fs * 0.006);
+    lastOutputDb = 1.0e9f;
+    lastDrive0 = -1.0f;
     reset();
 }
 
@@ -147,7 +169,12 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
     mix.setTarget (p.on ? p.mix : 0.0f);
     drive.setTarget (p.drive);
     tube.setTarget (p.tube);
-    output.setTarget (p.on ? dbToGain (p.outputDb) : 1.0f);
+    if (! juce::exactlyEqual (p.outputDb, lastOutputDb))
+    {
+        lastOutputDb = p.outputDb;
+        cachedOutputGain = dbToGain (p.outputDb);
+    }
+    output.setTarget (p.on ? cachedOutputGain : 1.0f);
     const bool needed = (p.on && p.mix > 0.0005f) || p.tube > 0.0005f || mix.getCurrent() > 0.0005f || tube.getCurrent() > 0.0005f;
     engaged.setTarget (needed ? 1.0f : 0.0f);
     nextType = p.type;
@@ -161,9 +188,9 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
             for (auto& f : split) f.setCutoff (lastSplit);
         }
         const bool splitting = lastSplit > 20.5f;
-        for (int c = 0; c < nc; ++c) wet.copyFrom (c, 0, x[c], n);
-        if (nc == 1) wet.clear (1, 0, n);
-        const juce::dsp::AudioBlock<const float> in (wet.getArrayOfReadPointers(), 2, (size_t) n);
+        // Pass ONLY nc channels directly (cuts mono oversampling CPU in half!)
+        const float* const inPtrs[2] { x[0], nc > 1 ? x[1] : x[0] };
+        const juce::dsp::AudioBlock<const float> in (inPtrs, (size_t) nc, (size_t) n);
         auto up = oversampler.processUp (in);
         constexpr int factor = 1 << kFactorIndex;
 
@@ -173,69 +200,182 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
         const int total = n * factor;
         // a new type fades in through silence of the effect, not of the voice
         const float fade0 = typeFade;
-        if (type != nextType) { typeFade = juce::jmax (0.0f, typeFade - (float) n / (float) (fs * 0.006)); }
-        else typeFade = juce::jmin (1.0f, typeFade + (float) n / (float) (fs * 0.006));
+        if (type != nextType) { typeFade = juce::jmax (0.0f, typeFade - (float) n * invTypeFade); }
+        else typeFade = juce::jmin (1.0f, typeFade + (float) n * invTypeFade);
         const float m0 = mix0 * fade0, m1 = mix1 * typeFade;
-        const float g0 = dbToGain (kMaxDriveDb * drive0), g1 = dbToGain (kMaxDriveDb * drive1);
-        const float c0 = table.at (type, drive0), c1 = table.at (type, drive1);
+        const bool steadyTube  = juce::exactlyEqual (tube0, tube1);
+        const bool steadyDrive = juce::exactlyEqual (drive0, drive1);
+        const bool steadyMix   = juce::exactlyEqual (m0, m1);
+
+        float g0, g1;
+        if (steadyDrive)
+        {
+            if (! juce::exactlyEqual (drive0, lastDrive0))
+            {
+                lastDrive0 = drive0;
+                cachedDriveGain = dbToGain (kMaxDriveDb * drive0);
+            }
+            g0 = g1 = cachedDriveGain;
+        }
+        else
+        {
+            g0 = dbToGain (kMaxDriveDb * drive0);
+            g1 = dbToGain (kMaxDriveDb * drive1);
+        }
+        const float c0 = table.at (type, drive0);
+        const float c1 = steadyDrive ? c0 : table.at (type, drive1);
 
         jassert (n <= kBlock);
         alignas (16) float ramp[kBlock * factor], u[kBlock * factor], low[kBlock * factor], side[kBlock * factor];
-        for (int i = 0; i < total; ++i) ramp[i] = (float) (i + 1) / (float) total;
-        const int tubes = tube0 > 0.0f || tube1 > 0.0f ? (tube1 > 0.0f ? total : total - 1) : 0;            // samples with any of it
+        if (! steadyTube || ! steadyDrive || ! steadyMix)
+        {
+            const float invTotal = 1.0f / (float) total;
+            for (int i = 0; i < total; ++i) ramp[i] = (float) (i + 1) * invTotal;
+        }
+        const int tubes = tube0 > 0.0f || tube1 > 0.0f ? (tube1 > 0.0f ? total : total - 1) : 0;
         const int mixed = m0 > 0.0f || m1 > 0.0f ? (m1 > 0.0f ? total : total - 1) : 0;
         for (int c = 0; c < nc; ++c)
         {
             float* d = up.getChannelPointer ((size_t) c);
             if (tubes > 0)
             {
-                for (int i = 0; i < tubes; ++i)
+                if (steadyTube)
                 {
-                    const float t = tube0 + ramp[i] * (tube1 - tube0);
-                    const float push = 1.0f + 3.0f * t;                                   // up to +12 dB into the tube
-                    u[i] = d[i] * push;
+                    const float push = 1.0f + 3.0f * tube0;
+                    const Float4 vPush = four (push);
+                    int i = 0;
+                    for (; i + 4 <= tubes; i += 4) store4 (u + i, load4 (d + i) * vPush);
+                    for (; i < tubes; ++i) u[i] = d[i] * push;
+                }
+                else
+                {
+                    for (int i = 0; i < tubes; ++i)
+                    {
+                        const float t = tube0 + ramp[i] * (tube1 - tube0);
+                        u[i] = d[i] * (1.0f + 3.0f * t);
+                    }
                 }
                 shapeBlock (SatType::tube, u, tubes);
                 dc[(size_t) c].process (u, tubes, 0);
-                for (int i = 0; i < tubes; ++i)
+                if (steadyTube)
                 {
-                    const float t = tube0 + ramp[i] * (tube1 - tube0);
-                    d[i] += t * (u[i] / (1.0f + 1.9f * t) - d[i]);
+                    const float t = tube0, invDen = 1.0f / (1.0f + 1.9f * t);
+                    const Float4 vT = four (t), vInv = four (invDen);
+                    int i = 0;
+                    for (; i + 4 <= tubes; i += 4)
+                    {
+                        const Float4 vd = load4 (d + i);
+                        store4 (d + i, vd + vT * (load4 (u + i) * vInv - vd));
+                    }
+                    for (; i < tubes; ++i) d[i] += t * (u[i] * invDen - d[i]);
+                }
+                else
+                {
+                    for (int i = 0; i < tubes; ++i)
+                    {
+                        const float t = tube0 + ramp[i] * (tube1 - tube0);
+                        d[i] += t * (u[i] / (1.0f + 1.9f * t) - d[i]);
+                    }
                 }
             }
             if (mixed > 0)
             {
-                std::copy_n (d, mixed, u);
                 if (splitting)
                 {
                     std::copy_n (d, mixed, low);
                     split[(size_t) c].process (low, mixed, 0);
-                    for (int i = 0; i < mixed; ++i) u[i] = d[i] - low[i];
+                    int i = 0;
+                    for (; i + 4 <= mixed; i += 4) store4 (u + i, load4 (d + i) - load4 (low + i));
+                    for (; i < mixed; ++i) u[i] = d[i] - low[i];
                 }
-                else std::fill_n (low, mixed, 0.0f);
+                else std::copy_n (d, mixed, u);
+
                 if (type == SatType::tape)
                 {
                     std::copy_n (u, mixed, side);
                     emphasis[(size_t) c].process (side, mixed, 0);
-                    for (int i = 0; i < mixed; ++i) u[i] += 0.7f * side[i];
+                    const Float4 v07 = four (0.7f);
+                    int i = 0;
+                    for (; i + 4 <= mixed; i += 4) store4 (u + i, load4 (u + i) + v07 * load4 (side + i));
+                    for (; i < mixed; ++i) u[i] += 0.7f * side[i];
                 }
-                for (int i = 0; i < mixed; ++i) u[i] *= g0 + ramp[i] * (g1 - g0);
+                if (steadyDrive)
+                {
+                    const Float4 vg = four (g0);
+                    int i = 0;
+                    for (; i + 4 <= mixed; i += 4) store4 (u + i, load4 (u + i) * vg);
+                    for (; i < mixed; ++i) u[i] *= g0;
+                }
+                else
+                    for (int i = 0; i < mixed; ++i) u[i] *= g0 + ramp[i] * (g1 - g0);
+
                 shapeBlock (type, u, mixed);
-                for (int i = 0; i < mixed; ++i) u[i] *= c0 + ramp[i] * (c1 - c0);
+
+                if (steadyDrive)
+                {
+                    const Float4 vc = four (c0);
+                    int i = 0;
+                    for (; i + 4 <= mixed; i += 4) store4 (u + i, load4 (u + i) * vc);
+                    for (; i < mixed; ++i) u[i] *= c0;
+                }
+                else
+                    for (int i = 0; i < mixed; ++i) u[i] *= c0 + ramp[i] * (c1 - c0);
+
                 if (type == SatType::tape)
                 {
                     std::copy_n (u, mixed, side);
                     deEmphasis[(size_t) c].process (side, mixed, 0);
-                    for (int i = 0; i < mixed; ++i) u[i] -= (0.7f / 1.7f) * side[i];
+                    const Float4 vk = four (0.7f / 1.7f);
+                    int i = 0;
+                    for (; i + 4 <= mixed; i += 4) store4 (u + i, load4 (u + i) - vk * load4 (side + i));
+                    for (; i < mixed; ++i) u[i] -= (0.7f / 1.7f) * side[i];
                 }
-                for (int i = 0; i < mixed; ++i)
+                if (steadyMix)
                 {
-                    const float m = m0 + ramp[i] * (m1 - m0);
-                    d[i] += m * (low[i] + u[i] - d[i]);
+                    if (juce::exactlyEqual (m0, 1.0f))
+                    {
+                        if (splitting)
+                        {
+                            int i = 0;
+                            for (; i + 4 <= mixed; i += 4) store4 (d + i, load4 (low + i) + load4 (u + i));
+                            for (; i < mixed; ++i) d[i] = low[i] + u[i];
+                        }
+                        else std::copy_n (u, mixed, d);
+                    }
+                    else
+                    {
+                        const Float4 vm = four (m0);
+                        int i = 0;
+                        if (splitting)
+                        {
+                            for (; i + 4 <= mixed; i += 4)
+                            {
+                                const Float4 vd = load4 (d + i);
+                                store4 (d + i, vd + vm * (load4 (low + i) + load4 (u + i) - vd));
+                            }
+                            for (; i < mixed; ++i) d[i] += m0 * (low[i] + u[i] - d[i]);
+                        }
+                        else
+                        {
+                            for (; i + 4 <= mixed; i += 4)
+                            {
+                                const Float4 vd = load4 (d + i);
+                                store4 (d + i, vd + vm * (load4 (u + i) - vd));
+                            }
+                            for (; i < mixed; ++i) d[i] += m0 * (u[i] - d[i]);
+                        }
+                    }
+                }
+                else
+                {
+                    if (splitting)
+                        for (int i = 0; i < mixed; ++i) d[i] += (m0 + ramp[i] * (m1 - m0)) * (low[i] + u[i] - d[i]);
+                    else
+                        for (int i = 0; i < mixed; ++i) d[i] += (m0 + ramp[i] * (m1 - m0)) * (u[i] - d[i]);
                 }
             }
         }
-        juce::dsp::AudioBlock<float> out (wet.getArrayOfWritePointers(), 2, (size_t) n);
+        juce::dsp::AudioBlock<float> out (wet.getArrayOfWritePointers(), (size_t) nc, (size_t) n);
         oversampler.processDown (out);
         if (type != nextType && typeFade <= 0.0f)
         {
@@ -249,13 +389,44 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
     clean.advance (n);
     if (run)
     {
-        Row e;
-        engaged.fillRamp (e, n);
-        for (int c = 0; c < nc; ++c)
+        if (! engaged.isSmoothing())
         {
-            const float* w = wet.getReadPointer (c);
-            float* y = x[c];
-            for (int i = 0; i < n; ++i) y[i] = y[i] + e[i] * (w[i] - y[i]);
+            const float e = engaged.getCurrent();
+            if (juce::exactlyEqual (e, 1.0f))
+                for (int c = 0; c < nc; ++c) std::copy_n (wet.getReadPointer (c), n, x[c]);
+            else if (e > 0.0f)
+            {
+                const Float4 ve = four (e);
+                for (int c = 0; c < nc; ++c)
+                {
+                    const float* w = wet.getReadPointer (c);
+                    float* y = x[c];
+                    int i = 0;
+                    for (; i + 4 <= n; i += 4)
+                    {
+                        const Float4 vy = load4 (y + i);
+                        store4 (y + i, vy + ve * (load4 (w + i) - vy));
+                    }
+                    for (; i < n; ++i) y[i] = y[i] + e * (w[i] - y[i]);
+                }
+            }
+        }
+        else
+        {
+            Row e;
+            engaged.fillRamp (e, n);
+            for (int c = 0; c < nc; ++c)
+            {
+                const float* w = wet.getReadPointer (c);
+                float* y = x[c];
+                int i = 0;
+                for (; i + 4 <= n; i += 4)
+                {
+                    const Float4 vy = load4 (y + i);
+                    store4 (y + i, vy + load4 (e.v + i) * (load4 (w + i) - vy));
+                }
+                for (; i < n; ++i) y[i] = y[i] + e[i] * (w[i] - y[i]);
+            }
         }
     }
     else engaged.skip (n);

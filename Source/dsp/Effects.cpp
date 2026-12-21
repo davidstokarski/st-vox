@@ -76,7 +76,12 @@ void EchoLine::read (int ch, const float* delays, float* out, int n) const noexc
 //==============================================================================
 void Ducker::process (const float* keyL, const float* keyR, float* l, float* r, int n, float amount) noexcept
 {
-    const float attack = onePoleCoeff (6.0, fs), release = onePoleCoeff (190.0, fs), smooth = onePoleCoeff (12.0, fs);
+    if (! juce::exactlyEqual (coeffFs, fs))   // the same values as working them out every block
+    {
+        coeffFs = fs;
+        attackCoeff = onePoleCoeff (6.0, fs); releaseCoeff = onePoleCoeff (190.0, fs); smoothCoeff = onePoleCoeff (12.0, fs);
+    }
+    const float attack = attackCoeff, release = releaseCoeff, smooth = smoothCoeff;
     const float* const keys[2] { keyL, keyR };
     Row goals;
     loudest (keys, 2, n, goals);
@@ -129,7 +134,8 @@ void VocalDelay::reset() noexcept
     line.reset();
     for (auto* pair : { &low, &high }) for (auto& f : *pair) f.reset();
     for (auto& f : wear) f.reset();
-    for (auto& ch : diffusers) for (auto& a : ch) std::fill (a.line.begin(), a.line.end(), 0.0f);
+    // the position too: prepared again at a lower rate, a line gets shorter than where it was
+    for (auto& ch : diffusers) for (auto& a : ch) { std::fill (a.line.begin(), a.line.end(), 0.0f); a.pos = 0; }
     level = diffused = 0.0f;
     timeL = timeR = 0.0f;
 }
@@ -149,7 +155,12 @@ void VocalDelay::move (Control& c, int n, const Params& p) noexcept
     const float goalL = juce::jlimit (0.001f, kMaxSeconds, p.secondsL) * (float) fs;
     const float goalR = juce::jlimit (0.001f, kMaxSeconds, p.type == DelayType::dual ? p.secondsR : p.secondsL) * (float) fs;
     if (timeL <= 0.0f) { timeL = goalL; timeR = goalR; feedback = p.feedback; width = p.width; }
-    const float glide = onePoleCoeff (p.type == DelayType::tape ? 140.0 : 70.0, fs), quick = onePoleCoeff (20.0, fs);
+    if (! juce::exactlyEqual (coeffFs, fs))
+    {
+        coeffFs = fs;
+        glideTape = onePoleCoeff (140.0, fs); glideOther = onePoleCoeff (70.0, fs); quick20 = onePoleCoeff (20.0, fs);
+    }
+    const float glide = p.type == DelayType::tape ? glideTape : glideOther, quick = quick20;
     const bool coloured = type == DelayType::analog || type == DelayType::tape, bounce = p.pingPong && coloured;
     const float depth = p.mod * (float) fs * (type == DelayType::tape ? 0.0016f : 0.0024f);
     const bool moves = depth > 0.0f;
@@ -287,6 +298,7 @@ void VocalDelay::echo (const float* inL, const float* inR, float* l, float* r, i
 void VocalDelay::AllPass::process (float* x, int n, float g) noexcept
 {
     const int size = (int) line.size();
+    if (pos >= size) pos = 0;
     for (int done = 0; done < n;)
     {
         const int m = juce::jmin (n - done, size - pos);
@@ -309,7 +321,7 @@ void VocalDelay::smear (float* l, float* r, int n, const Params& p) noexcept
 {
     const bool on = p.diffusion > 0.0005f;
     if (! on && diffused <= 0.0f) return;
-    const float quick = onePoleCoeff (20.0, fs);
+    const float quick = juce::exactlyEqual (coeffFs, fs) ? quick20 : onePoleCoeff (20.0, fs);
     Row part, wet[2];
     int m = 0;                                  // until it has faded out
     while (m < n && (on || diffused > 0.0f))
@@ -484,7 +496,8 @@ void Modulation::process (const float* inL, const float* inR, float* outL, float
         return;
     }
     if (level <= 0.0f) { reset(); type = p.type; depth = p.depth; width = p.width; manual = p.manual; }
-    const float quick = onePoleCoeff (25.0, fs);
+    if (! juce::exactlyEqual (coeffFs, fs)) { coeffFs = fs; quick25 = onePoleCoeff (25.0, fs); }
+    const float quick = quick25;
     const float ms = (float) (fs * 0.001);
     const double step = juce::jlimit (0.0, 20.0, (double) p.hz) / fs;
 
@@ -673,7 +686,8 @@ void Doubler::process (const SampleRing& lead, const MarkTrack& marks, int laten
         t.voice.render (lead, marks, t0, sung[c], n, s, [ratio] (const Mark&, double) { return ratio; });
     }
 
-    const float quick = onePoleCoeff (25.0, fs), step = (float) (1.0 / (fs * 0.02)), goal = p.on ? p.gain : 0.0f;
+    if (! juce::exactlyEqual (coeffFs, fs)) { coeffFs = fs; quick25 = onePoleCoeff (25.0, fs); }
+    const float quick = quick25, step = (float) (1.0 / (fs * 0.02)), goal = p.on ? p.gain : 0.0f;
     for (int i = 0; i < n; ++i)
     {
         level = goal > level ? juce::jmin (goal, level + step) : juce::jmax (goal, level - step);

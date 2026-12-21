@@ -110,29 +110,27 @@ float Tune::correct (const Mark& m, double time, const Params& p) noexcept
 
 void Tune::process (float* const* x, int nc, int n, const Params& p, bool tracking) noexcept
 {
+    using namespace st::dsp;
     const bool stereo = nc > 1;
-    float middle[64];
+    alignas (16) float middle[64];
+    const float* midPtr = x[0];
     if (stereo)
     {
-        for (int i = 0; i < n; ++i) middle[i] = 0.5f * (x[0][i] + x[1][i]);
+        const Float4 half = four (0.5f);
+        int i = 0;
+        for (; i + 4 <= n; i += 4) store4 (middle + i, half * (load4 (x[0] + i) + load4 (x[1] + i)));
+        for (; i < n; ++i) middle[i] = 0.5f * (x[0][i] + x[1][i]);
         for (size_t c = 0; c < 2; ++c) sides[c].write (x[c], n);
+        midPtr = middle;
     }
-    else std::copy_n (x[0], n, middle);
-    ring.write (middle, n);
+    ring.write (midPtr, n);
     const double t0 = (double) (ring.end() - n - latency);          // input time of the first output sample
     const bool active = p.on && latency > 0;
 
     if (active || tracking || mix.getCurrent() > 0.0f)
     {
         tracker.setReference (p.reference);
-        tracker.process (middle, n, marks);
-    }
-
-    // the delayed input
-    for (int c = 0; c < nc; ++c)
-    {
-        const auto& from = stereo ? sides[(size_t) c] : ring;
-        for (int i = 0; i < n; ++i) x[c][i] = from.at (from.end() - n - latency + i);
+        tracker.process (midPtr, n, marks);
     }
 
     if (active && ! wasActive) { voice.reset(); sounding = false; passed = marks.size(); }
@@ -140,19 +138,50 @@ void Tune::process (float* const* x, int nc, int n, const Params& p, bool tracki
     wasActive = active;
     mix.setTarget (active ? 1.0f : 0.0f);
 
+    const bool steadyWet = active && ! mix.isSmoothing() && juce::exactlyEqual (mix.getCurrent(), 1.0f);
+    if (! steadyWet)
+    {
+        // the delayed input (contiguous chunked copy from SampleRing)
+        for (int c = 0; c < nc; ++c)
+        {
+            const auto& from = stereo ? sides[(size_t) c] : ring;
+            const float* raw = from.rawData();
+            const int64_t mask = from.ringMask();
+            const int64_t size = mask + 1;
+            int64_t r = (from.end() - n - latency) & mask;
+            const int first = juce::jmin (n, (int) (size - r));
+            std::copy_n (raw + r, first, x[c]);
+            if (first < n) std::copy_n (raw, n - first, x[c] + first);
+        }
+    }
+
     if (active || mix.getCurrent() > 0.0f)
     {
-        float wetL[64] {}, wetR[64] {};
-        float* const wet[2] { wetL, wetR };
-        VoiceSettings s;
-        s.formant = std::exp2 (p.formant / 12.0f);
-        auto ratio = [&] (const Mark& m, double time) { return active ? correct (m, time, p) : 1.0f; };
-        if (stereo) voice.render (ring, sides, marks, t0, wet, n, s, ratio);
-        else voice.render (ring, marks, t0, wetL, n, s, ratio);
-        for (int i = 0; i < n; ++i)
+        if (! juce::exactlyEqual (p.formant, lastFormant))
         {
-            const float m = mix.getNext();
-            for (int c = 0; c < nc; ++c) x[c][i] += m * (wet[c][i] - x[c][i]);
+            lastFormant = p.formant;
+            cachedFormantRatio = std::exp2 (p.formant / 12.0f);
+        }
+        VoiceSettings s;
+        s.formant = cachedFormantRatio;
+        auto ratio = [&] (const Mark& m, double time) { return active ? correct (m, time, p) : 1.0f; };
+        if (steadyWet)
+        {
+            for (int c = 0; c < nc; ++c) std::fill_n (x[c], n, 0.0f);
+            if (stereo) voice.render (ring, sides, marks, t0, x, n, s, ratio);
+            else voice.render (ring, marks, t0, x[0], n, s, ratio);
+        }
+        else
+        {
+            alignas (16) float wetL[64] {}, wetR[64] {};
+            float* const wet[2] { wetL, wetR };
+            if (stereo) voice.render (ring, sides, marks, t0, wet, n, s, ratio);
+            else voice.render (ring, marks, t0, wetL, n, s, ratio);
+            for (int i = 0; i < n; ++i)
+            {
+                const float m = mix.getNext();
+                for (int c = 0; c < nc; ++c) x[c][i] += m * (wet[c][i] - x[c][i]);
+            }
         }
     }
     if (! active)

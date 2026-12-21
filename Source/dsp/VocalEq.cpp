@@ -80,15 +80,17 @@ void VocalEq::process (float* const* x, int nc, int n, const Params& p) noexcept
         {
             const float f0 = s.fade, step = (float) n / (float) (fs * 0.012);
             s.fade = on ? juce::jmin (1.0f, f0 + step) : juce::jmax (0.0f, f0 - step);
-            for (int c = 0; c < nc; ++c)
-            {
-                float t[64];
-                std::copy_n (x[c], n, t);
-                s.filter.process (c, x[c], n);
-                if (f0 < 1.0f || s.fade < 1.0f)
-                    for (int i = 0; i < n; ++i) x[c][i] = t[i] + (f0 + (s.fade - f0) * (float) (i + 1) / (float) n) * (x[c][i] - t[i]);
-            }
+            const bool fading = f0 < 1.0f || s.fade < 1.0f;
+            float t[2][64];
+            if (fading)
+                for (int c = 0; c < juce::jmin (nc, 2); ++c) std::copy_n (x[c], n, t[c]);
+            if (nc == 2) s.filter.process (x[0], x[1], n);             // both sides at once: the same as one after the other
+            else for (int c = 0; c < nc; ++c) s.filter.process (c, x[c], n);
+            if (fading)
+                for (int c = 0; c < juce::jmin (nc, 2); ++c)
+                    for (int i = 0; i < n; ++i) x[c][i] = t[c][i] + (f0 + (s.fade - f0) * (float) (i + 1) / (float) n) * (x[c][i] - t[c][i]);
         }
+        else if (nc == 2) s.filter.process (x[0], x[1], n);
         else for (int c = 0; c < nc; ++c) s.filter.process (c, x[c], n);
         s.filter.advance();
         if (! cut && std::abs (want.gainDb * p.scale) < 0.005f && ! changed) s.active = false;

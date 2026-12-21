@@ -118,7 +118,11 @@ private:
     ModuleOrder order;
     int orderNumber = 0;
     float orderFade = 1.0f;             // gain into the modules: 0 while they run empty for a new order
+    float orderFadeStep = 0.005f;
     int orderWait = 0;
+    int trackingHarmonyLatency = 0;
+    float lastInputDb = 1.0e9f, cachedInputGain = 1.0f;
+    float lastOutputDb = 1.0e9f, cachedOutputGain = 1.0f;
     bool fresh = true;                  // the first block after a reset starts at its levels instead of gliding there
     struct Mix { st::dsp::LinearSmoother main, harmonies, toReverb; } delayMix, reverbMix, modMix;
     st::dsp::LinearSmoother doublerToReverb;

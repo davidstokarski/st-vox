@@ -39,8 +39,12 @@ public:
     {
         const auto base = (size_t) ((i - 3) & mask);
         const float* d = data.data() + base;         // the first samples are mirrored after the end: no wrap here
-        return d[0] * k[0] + d[1] * k[1] + d[2] * k[2] + d[3] * k[3] + d[4] * k[4] + d[5] * k[5] + d[6] * k[6] + d[7] * k[7];
+        using namespace st::dsp;
+        const Float4 sum = load4 (d) * load4 (k) + load4 (d + 4) * load4 (k + 4);
+        return (lane (sum, 0) + lane (sum, 1)) + (lane (sum, 2) + lane (sum, 3));
     }
+    const float* rawData() const noexcept { return data.data(); }
+    int64_t ringMask() const noexcept { return mask; }
     static const float* kernel (float fraction) noexcept;
 
 private:
@@ -154,7 +158,7 @@ public:
     void render (const SampleRing& ring, const std::array<SampleRing, 2>& sides, const MarkTrack& track, double t0, float* const* out, int n, const VoiceSettings& settings, Fn&& nextRatio) noexcept
     {
         schedule (ring, track, t0, n, settings, nextRatio);
-        for (size_t c = 0; c < 2; ++c) mix (sides[c], t0, out[c], n);
+        mixStereo (sides[0], sides[1], t0, out[0], out[1], n);
     }
     bool isIdle() const noexcept { return numGrains == 0; }
 
@@ -249,6 +253,7 @@ private:
         An "ee" has next to nothing to offer an octave higher, an "ah" has plenty. */
     float loudness (const SampleRing&, const Mark&, double spacing) const noexcept;
     void mix (const SampleRing&, double t0, float* out, int n) noexcept;
+    void mixStereo (const SampleRing& leftRing, const SampleRing& rightRing, double t0, float* outL, float* outR, int n) noexcept;
     void remove (int index) noexcept;       // keeps the order: the last grain is the newest
 
     double fs = 48000.0, next = 0.0, previous = 0.0;

@@ -86,6 +86,7 @@ private:
     float slowNote = 0.0f;           // the lead's pitch without its vibrato
     int slowTarget = -1;
     float slowGain = 1.0f;
+    float levelDecay64 = 0.99f;
 };
 
 } // namespace stvox

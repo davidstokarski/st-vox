@@ -52,6 +52,8 @@ public:
 
 private:
     double fs = 48000.0;
+    double coeffFs = -1.0;                                  // the rate the coefficients below are for
+    float attackCoeff = 0.0f, releaseCoeff = 0.0f, smoothCoeff = 0.0f;
     float envelope = 0.0f, gain = 1.0f;
 };
 
@@ -92,6 +94,8 @@ private:
     void smear (float* l, float* r, int n, const Params&) noexcept;
 
     double fs = 48000.0;
+    double coeffFs = -1.0;                                  // the rate the coefficients below are for
+    float glideTape = 0.0f, glideOther = 0.0f, quick20 = 0.0f;
     EchoLine line;
     std::array<st::dsp::Biquad, 2> low, high;
     std::array<st::dsp::OnePole, 2> wear;
@@ -163,6 +167,8 @@ public:
 
 private:
     double fs = 48000.0, phase = 0.0;
+    double coeffFs = -1.0;
+    float quick25 = 0.0f;
     EchoLine line;
     WetFilter filter;
     std::array<std::array<float, 6>, 2> stages {};
@@ -199,6 +205,8 @@ private:
         int wait = 0;
     };
     double fs = 48000.0;
+    double coeffFs = -1.0;
+    float quick25 = 0.0f;
     std::array<Take, 2> takes;
     WetFilter filter;
     float level = 0.0f, spread = 0.6f;

@@ -1,4 +1,5 @@
 #include "Shape.h"
+#include "Blocks.h"
 
 namespace stvox
 {
@@ -199,6 +200,23 @@ void Shape::prepare (double sampleRate, int maxBlock)
     frameAttack  = (float) (1.0 - std::exp (-hopMs / 8.0));
     frameRelease = (float) (1.0 - std::exp (-hopMs / 70.0));
     meanCoeff    = (float) (1.0 - std::exp (-hopMs / 600.0));
+    glide64      = 1.0f - std::exp (-64.0f / (float) (fs * 0.04));
+    lastOutputDb = 1.0e9f;
+    for (int o = -5; o <= 5; ++o)
+        nbWeights[(size_t) (o + 5)] = o == 0 ? 0.0f : 1.0f / (1.0f + 0.35f * std::abs ((float) o));
+    for (int b = 0; b < kDynBands; ++b)
+    {
+        const float hz = (float) dynamicsFreq (b);
+        dynNarrow[(size_t) b]     = 0.75f * juce::jlimit (0.0f, 1.0f, (hz - 800.0f) / 1200.0f);
+        dynSurgeScale[(size_t) b] = hz < 220.0f ? 0.2f : 0.5f;
+        float wsum = 0.0f;
+        for (int o = -5; o <= 5; ++o)
+        {
+            const int i = b + o;
+            if (o != 0 && i >= 0 && i < kDynBands) wsum += nbWeights[(size_t) (o + 5)];
+        }
+        nbInvWeightSum[(size_t) b] = wsum > 0.0f ? 1.0f / wsum : 0.0f;
+    }
     reset();
 }
 
@@ -310,69 +328,168 @@ void Shape::designFilters (const Params& p) noexcept
 void Shape::spectralFrame (StftProcessor& s, int nc) noexcept
 {
     const int bins = s.getNumBins();
+    const int half = bins - 1;
     const float norm = s.getSineNormalisation();
-    std::array<float, kDynBands> power {};
+    alignas (16) std::array<float, kDynBands> power {};
     for (int c = 0; c < nc; ++c)
     {
-        const auto* spectrum = s.getSpectrum (c);
-        for (int k = 1; k < bins; ++k)
+        const float* re = s.getSplitRe (c);
+        const float* im = s.getSplitIm (c);
+        int k = 1;
+        for (; k + 4 <= half; k += 4)
         {
-            const float e = std::norm (spectrum[k]);
+            const Float4 vr = load4 (re + k), vi = load4 (im + k);
+            alignas (16) float e4[4];
+            store4 (e4, vr * vr + vi * vi);
+            for (int j = 0; j < 4; ++j)
+            {
+                const int b = binBand[(size_t) (k + j)];
+                const float w = binWeight[(size_t) (k + j)];
+                const float e = e4[j];
+                power[(size_t) b]     += (1.0f - w) * e;
+                power[(size_t) b + 1] += w * e;
+            }
+        }
+        for (; k < half; ++k)
+        {
+            const float e = re[k] * re[k] + im[k] * im[k];
             const int b = binBand[(size_t) k];
             const float w = binWeight[(size_t) k];
-            power[(size_t) b] += (1.0f - w) * e;
+            power[(size_t) b]     += (1.0f - w) * e;
+            power[(size_t) b + 1] += w * e;
+        }
+        // Nyquist bin (k = half) lives in im[0]
+        {
+            const float e = im[0] * im[0];
+            const int b = binBand[(size_t) half];
+            const float w = binWeight[(size_t) half];
+            power[(size_t) b]     += (1.0f - w) * e;
             power[(size_t) b + 1] += w * e;
         }
     }
     // Narrow levels find resonances; broad ones (two thirds of an octave) follow the balance without being fooled by
     // single harmonics wandering from band to band.
-    std::array<float, kDynBands> level, broad;
+    alignas (16) std::array<float, kDynBands> level, broad, broadPow;
     const float scale = norm * norm / (float) nc;
     for (int b = 0; b < kDynBands; ++b)
     {
-        level[(size_t) b] = powerToDb (power[(size_t) b] * scale + 1.0e-12f);
-        float sum = 0.0f;
-        for (int o = -2; o <= 2; ++o)
-            if (const int i = b + o; i >= 0 && i < kDynBands) sum += power[(size_t) i] * (std::abs (o) == 2 ? 0.5f : 1.0f);
-        broad[(size_t) b] = powerToDb (0.25f * sum * scale + 1.0e-12f);
+        float sum = power[(size_t) b];
+        if (b >= 1) sum += power[(size_t) (b - 1)];
+        if (b + 1 < kDynBands) sum += power[(size_t) (b + 1)];
+        if (b >= 2) sum += 0.5f * power[(size_t) (b - 2)];
+        if (b + 2 < kDynBands) sum += 0.5f * power[(size_t) (b + 2)];
+        broadPow[(size_t) b] = 0.25f * sum;
+    }
+    {
+        const Float4 vScale = four (scale), vEps = four (1.0e-12f), vHalf = four (0.5f), vFloor = four (kMinusInfDb);
+        for (int b = 0; b < kDynBands; b += 4)
+        {
+            const Float4 l = larger (vFloor, vHalf * quickGainToDb (load4 (power.data() + b) * vScale + vEps));
+            const Float4 br = larger (vFloor, vHalf * quickGainToDb (load4 (broadPow.data() + b) * vScale + vEps));
+            store4 (level.data() + b, l);
+            store4 (broad.data() + b, br);
+        }
     }
 
     for (int b = 0; b < kDynBands; ++b)
     {
         // what the neighbourhood (about an octave and a half around) suggests this band should be
-        float sum = 0.0f, weight = 0.0f;
-        for (int o = -5; o <= 5; ++o)
-        {
-            const int i = b + o;
-            if (o == 0 || i < 0 || i >= kDynBands) continue;
-            const float w = 1.0f / (1.0f + 0.35f * std::abs ((float) o));
-            sum += w * level[(size_t) i];
-            weight += w;
-        }
+        float sum = 0.0f;
+        const int lo = juce::jmax (0, b - 5);
+        const int hi = juce::jmin (kDynBands - 1, b + 5);
+        for (int i = lo; i <= hi; ++i)
+            sum += nbWeights[(size_t) (i - b + 5)] * level[(size_t) i];
+
         auto& mean = dynMean[(size_t) b];
-        if (broad[(size_t) b] > -80.0f) mean += (broad[(size_t) b] > mean ? 1.6f : 1.0f) * meanCoeff * (broad[(size_t) b] - mean);
-        const float resonance = level[(size_t) b] - sum / weight - 3.0f;       // sticks out of the spectrum
-        const float surge = broad[(size_t) b] - mean - 4.0f;                   // sticks out of its own average
-        // below about 1 kHz the bands resolve single harmonics: there a peak is a note, not a resonance
-        const float hz = (float) dynamicsFreq (b);
-        const float narrow = juce::jlimit (0.0f, 1.0f, (hz - 800.0f) / 1200.0f);
-        const float over = 0.75f * narrow * juce::jmax (0.0f, resonance) + (hz < 220.0f ? 0.2f : 0.5f) * juce::jmax (0.0f, surge);
+        const float br = broad[(size_t) b];
+        if (br > -80.0f) mean += (br > mean ? 1.6f : 1.0f) * meanCoeff * (br - mean);
+        const float resonance = level[(size_t) b] - sum * nbInvWeightSum[(size_t) b] - 3.0f;
+        const float surge = br - mean - 4.0f;
+        const float over = dynNarrow[(size_t) b] * juce::jmax (0.0f, resonance) + dynSurgeScale[(size_t) b] * juce::jmax (0.0f, surge);
         const float goal = level[(size_t) b] > -72.0f ? -juce::jmin (14.0f, over * 1.1f) * dynamicsAmount : 0.0f;
         auto& g = dynGain[(size_t) b];
         g += (goal < g ? frameAttack : frameRelease) * (goal - g);
     }
     // hand back what was taken on average, so that Dynamics evens out instead of getting quieter
-    float taken = 0.0f, total = 1.0e-12f;
-    for (int b = 0; b < kDynBands; ++b) { taken += power[(size_t) b] * dbToGain (2.0f * dynGain[(size_t) b]); total += power[(size_t) b]; }
+    Float4 vTaken = four (0.0f), vTotal = four (0.0f);
+    const Float4 vTwo = four (2.0f);
+    for (int b = 0; b < kDynBands; b += 4)
+    {
+        const Float4 vp = load4 (power.data() + b);
+        vTaken += vp * quickDbToGain (vTwo * load4 (dynGain.data() + b));
+        vTotal += vp;
+    }
+    const float taken = (lane (vTaken, 0) + lane (vTaken, 1)) + (lane (vTaken, 2) + lane (vTaken, 3));
+    const float total = 1.0e-12f + (lane (vTotal, 0) + lane (vTotal, 1)) + (lane (vTotal, 2) + lane (vTotal, 3));
     const float makeUp = juce::jlimit (0.0f, 6.0f, -powerToDb (taken / total + 1.0e-6f));
 
-    for (int b = 0; b < kDynBands; ++b) meterDynamics[(size_t) b].store (dynGain[(size_t) b], std::memory_order_relaxed);
-    for (int k = 0; k < bins; ++k)
+    std::array<float, kDynBands> baseDb, slopeDb;
+    for (int b = 0; b < kDynBands; ++b)
     {
-        const int b = binBand[(size_t) k];
-        const float w = binWeight[(size_t) k];
-        const float g = fastDbToGain (dynGain[(size_t) b] + w * (dynGain[(size_t) b + 1] - dynGain[(size_t) b]) + makeUp);
-        for (int c = 0; c < nc; ++c) s.getSpectrum (c)[k] *= g;
+        meterDynamics[(size_t) b].store (dynGain[(size_t) b], std::memory_order_relaxed);
+        baseDb[(size_t) b] = dynGain[(size_t) b] + makeUp;
+    }
+    for (int b = 0; b < kDynBands - 1; ++b)
+        slopeDb[(size_t) b] = dynGain[(size_t) (b + 1)] - dynGain[(size_t) b];
+    slopeDb[kDynBands - 1] = 0.0f;
+
+    // DC (k = 0) and Nyquist (k = half)
+    const float gDc  = fastDbToGain (baseDb[(size_t) binBand[0]]    + binWeight[0]    * slopeDb[(size_t) binBand[0]]);
+    const float gNyq = fastDbToGain (baseDb[(size_t) binBand[(size_t) half]] + binWeight[(size_t) half] * slopeDb[(size_t) binBand[(size_t) half]]);
+    float* re0 = s.getSplitRe (0);
+    float* im0 = s.getSplitIm (0);
+    re0[0] *= gDc;
+    im0[0] *= gNyq;
+    if (nc > 1)
+    {
+        float* re1 = s.getSplitRe (1);
+        float* im1 = s.getSplitIm (1);
+        re1[0] *= gDc;
+        im1[0] *= gNyq;
+        int k = 1;
+        for (; k + 4 <= half; k += 4)
+        {
+            alignas (16) float db4[4];
+            for (int j = 0; j < 4; ++j)
+            {
+                const int b = binBand[(size_t) (k + j)];
+                db4[j] = baseDb[(size_t) b] + binWeight[(size_t) (k + j)] * slopeDb[(size_t) b];
+            }
+            const Float4 vg = quickDbToGain (load4 (db4));
+            store4 (re0 + k, load4 (re0 + k) * vg);
+            store4 (im0 + k, load4 (im0 + k) * vg);
+            store4 (re1 + k, load4 (re1 + k) * vg);
+            store4 (im1 + k, load4 (im1 + k) * vg);
+        }
+        for (; k < half; ++k)
+        {
+            const int b = binBand[(size_t) k];
+            const float g = fastDbToGain (baseDb[(size_t) b] + binWeight[(size_t) k] * slopeDb[(size_t) b]);
+            re0[k] *= g; im0[k] *= g;
+            re1[k] *= g; im1[k] *= g;
+        }
+    }
+    else
+    {
+        int k = 1;
+        for (; k + 4 <= half; k += 4)
+        {
+            alignas (16) float db4[4];
+            for (int j = 0; j < 4; ++j)
+            {
+                const int b = binBand[(size_t) (k + j)];
+                db4[j] = baseDb[(size_t) b] + binWeight[(size_t) (k + j)] * slopeDb[(size_t) b];
+            }
+            const Float4 vg = quickDbToGain (load4 (db4));
+            store4 (re0 + k, load4 (re0 + k) * vg);
+            store4 (im0 + k, load4 (im0 + k) * vg);
+        }
+        for (; k < half; ++k)
+        {
+            const int b = binBand[(size_t) k];
+            const float g = fastDbToGain (baseDb[(size_t) b] + binWeight[(size_t) k] * slopeDb[(size_t) b]);
+            re0[k] *= g; im0[k] *= g;
+        }
     }
 }
 
@@ -392,7 +509,7 @@ void Shape::process (float* const* x, int nc, int n, const Params& p) noexcept
     if (analysing.load (std::memory_order_relaxed)) analyse (x, nc, n);
 
     // the correction curve: new goals when anything changed, then glide there
-    const uint32_t v = version.load();
+    const uint32_t v = version.load (std::memory_order_relaxed);
     if (designAgain || v != lastVersion || p.on != lastParams.on || ! juce::exactlyEqual (p.amount, lastParams.amount) || ! juce::exactlyEqual (p.tiltDb, lastParams.tiltDb) || p.target != lastParams.target)
     {
         lastVersion = v;
@@ -400,7 +517,9 @@ void Shape::process (float* const* x, int nc, int n, const Params& p) noexcept
         lastParams = p;
         designFilters (p);
     }
-    const float glide = 1.0f - std::exp (-(float) n / (float) (fs * 0.04));
+    const float glide = n == kBlock ? glide64 : 1.0f - std::exp (-(float) n / (float) (fs * 0.04));
+    Biquad* activeFilters[shapebands::count];
+    int numActive = 0;
     for (int b = 0; b < usable; ++b)
     {
         auto& g = gains[(size_t) b];
@@ -414,11 +533,12 @@ void Shape::process (float* const* x, int nc, int n, const Params& p) noexcept
             designed[(size_t) b] = g;
             filters[(size_t) b].setParameters (BiquadType::peak, fs, shapebands::freq (b), kBellQ, g);
         }
-        for (int c = 0; c < nc; ++c)
-        {
-            auto& f = filters[(size_t) b];
-            for (int i = 0; i < n; ++i) x[c][i] = f.processSample (c, x[c][i]);
-        }
+        activeFilters[numActive++] = &filters[(size_t) b];
+    }
+    if (numActive > 0)
+    {
+        if (nc > 1) Biquad::processCascade (activeFilters, numActive, x[0], x[1], n);
+        else        Biquad::processCascade (activeFilters, numActive, x[0], n, 0);
     }
 
     if (spectral)
@@ -441,32 +561,68 @@ void Shape::process (float* const* x, int nc, int n, const Params& p) noexcept
             for (auto& m : meterDynamics) m = 0.0f;
         }
 
-        float wet[2][64];
+        alignas (16) float wet[2][kBlock];
         if (spectralRunning)
         {
             for (int c = 0; c < nc; ++c) std::copy_n (x[c], n, wet[c]);
             float* io[2] { wet[0], wet[1] };
-            stft.process (io, nc, nullptr, 0, n, [this, nc] (StftProcessor& s) { spectralFrame (s, nc); });
+            stft.processSplit (io, nc, nullptr, 0, n, false, [this, nc] (StftProcessor& s) { spectralFrame (s, nc); });
         }
         for (int c = 0; c < nc; ++c) plain.processChannel (c, x[c], n);
         plain.advance (n);
         if (spectralRunning)
-            for (int i = 0; i < n; ++i)
+        {
+            if (! dynamicsMix.isSmoothing())
             {
-                const float m = dynamicsMix.getNext();
-                for (int c = 0; c < nc; ++c) x[c][i] += m * (wet[c][i] - x[c][i]);
+                const float m = dynamicsMix.getCurrent();
+                if (juce::exactlyEqual (m, 1.0f))
+                    for (int c = 0; c < nc; ++c) std::copy_n (wet[c], n, x[c]);
+                else if (m > 0.0f)
+                {
+                    const Float4 vm = four (m);
+                    for (int c = 0; c < nc; ++c)
+                    {
+                        float* dst = x[c];
+                        const float* src = wet[c];
+                        int i = 0;
+                        for (; i + 4 <= n; i += 4)
+                        {
+                            const Float4 vx = load4 (dst + i);
+                            store4 (dst + i, vx + vm * (load4 (src + i) - vx));
+                        }
+                        for (; i < n; ++i) dst[i] += m * (src[i] - dst[i]);
+                    }
+                }
             }
+            else
+            {
+                Row mr;
+                dynamicsMix.fillRamp (mr, n);
+                for (int c = 0; c < nc; ++c)
+                {
+                    float* dst = x[c];
+                    const float* src = wet[c];
+                    int i = 0;
+                    for (; i + 4 <= n; i += 4)
+                    {
+                        const Float4 vx = load4 (dst + i);
+                        store4 (dst + i, vx + load4 (mr.v + i) * (load4 (src + i) - vx));
+                    }
+                    for (; i < n; ++i) dst[i] += mr[i] * (src[i] - dst[i]);
+                }
+            }
+        }
         else dynamicsMix.skip (n);
     }
     else if (spectralRunning) { spectralRunning = false; for (auto& m : meterDynamics) m = 0.0f; }
 
-    output.setTarget (p.on ? levelMatch * dbToGain (p.outputDb) : 1.0f);
-    if (output.isSmoothing() || ! juce::exactlyEqual (output.getCurrent(), 1.0f))
-        for (int i = 0; i < n; ++i)
-        {
-            const float g = output.getNext();
-            for (int c = 0; c < nc; ++c) x[c][i] *= g;
-        }
+    if (! juce::exactlyEqual (p.outputDb, lastOutputDb))
+    {
+        lastOutputDb = p.outputDb;
+        cachedOutputGain = dbToGain (p.outputDb);
+    }
+    output.setTarget (p.on ? levelMatch * cachedOutputGain : 1.0f);
+    applyGain (output, x, nc, n);
 }
 
 } // namespace stvox
