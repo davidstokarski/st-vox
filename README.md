@@ -10,11 +10,16 @@ header, presets, A/B, undo, multi-view and design language as [ST Comp](https://
 
 ![ST Vox](docs/screenshot.png)
 
-**Download (macOS, Apple Silicon + Intel):**
+**Download (macOS 11 or later, Apple Silicon + Intel):**
 [ST-Vox-macOS.zip](https://github.com/davidstokarski/st-vox/releases/latest/download/ST-Vox-macOS.zip).
 Copy `ST Vox.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST Vox.component` to `~/Library/Audio/Plug-Ins/Components/`.
 The builds are ad-hoc signed. If macOS blocks them, run
 `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ST Vox.vst3" ~/Library/Audio/Plug-Ins/Components/"ST Vox.component"`.
+
+**Download (Windows, 64-bit):**
+[ST-Vox-Windows.zip](https://github.com/davidstokarski/st-vox/releases/latest/download/ST-Vox-Windows.zip).
+On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST Vox.vst3` to
+`C:\Program Files\Common Files\VST3\`. The builds aren't code-signed yet: if Windows warns you, choose More info, then Run anyway.
 
 ## Quick start
 

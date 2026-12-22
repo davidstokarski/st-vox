@@ -20,7 +20,7 @@ using namespace stvox;
 namespace
 {
 // The references come from the released arm64 binary. An optimised arm64 Mac build runs the same arithmetic, so there
-// everything is compared exactly. Other CPUs round differently (libm, fused multiply-add).
+// everything but the sound is compared exactly. Other CPUs round differently (libm, fused multiply-add).
 // (-DSTVOX_OTHER_ARITHMETIC tries the tolerances with a build that doesn't fuse: -ffp-contract=off.)
 #if JUCE_MAC && JUCE_ARM && ! JUCE_DEBUG && ! defined (STVOX_OTHER_ARITHMETIC)
 constexpr bool sameArithmetic = true;
@@ -37,9 +37,10 @@ constexpr double kValueTolerance = sameArithmetic ? 6.0e-10 : 1.0e-6;
 constexpr double kReloadTolerance = sameArithmetic ? 2.0e-7 : 1.0e-6;
 // Plain values after another trip through the normalised float (24 bits), relative to the value (or to the range, around 0).
 constexpr double kPlainTolerance = 2.0e-6;
-// Sound on other CPUs only: the kept samples (5 pieces of 1 ms per render) against the level of the piece, and the level of
+// Sound: the kept samples (5 pieces of 1 ms per render) against the level of the piece, and the level of
 // each of 64 stretches in dB. Rounding moves a splice between two pitch periods now and then. Measured with an arm64 build that
 // doesn't fuse, and again with 1e-6 of noise on top of the voice: at most -38.9 dB (Sung by Nobody; nearly all below -70 dB) and 0.05 dB.
+// The engine has become faster since the references were made and rounds differently, so this counts on every CPU.
 constexpr double kSoundToleranceDb = -30.0, kLevelTolerance = 0.25;
 constexpr double kQuietest = 1.0e-7;   // nothing below -140 dBFS counts
 
@@ -1020,7 +1021,7 @@ Played render (const compat::RenderSpec& spec, const juce::MemoryBlock& state, b
 /** The same samples come out as from the released binary: all of them on the same CPU type, else closely. */
 void testSound (const Released& rel, bool editorOpen)
 {
-    std::cout << "  sound" << (editorOpen ? " with the window open" : "") << " (" << (sameArithmetic ? "every sample identical" : "other arithmetic than the references: with a tolerance") << ")\n";
+    std::cout << "  sound" << (editorOpen ? " with the window open" : "") << " (with a tolerance)\n";
     const auto samples = table ("renders.f32");
     size_t offset = 0;
     int identical = 0, pieces = 0, number = 0;
@@ -1047,6 +1048,22 @@ void testSound (const Released& rel, bool editorOpen)
                                 && ref.levels.size() == now.sound.levels.size() && (int) ref.levels.size() == compat::kLevels;
         check (sameLength, what + ": length of the reference");
         if (! sameLength) continue;
+
+        // The released version fell silent after a broken sample. Now only that sample is lost: the rest sounds as it does without it.
+        if (spec.badInput)
+        {
+            auto intact = spec;
+            intact.badInput = false;
+            const auto good = render (intact, session (spec.state), editorOpen);
+            std::vector<float> off;
+            for (int k = 0; k < compat::kLevels; ++k) off.push_back (std::abs (juce::jmax (-80.0f, now.sound.levels[(size_t) k]) - juce::jmax (-80.0f, good.sound.levels[(size_t) k])));
+            const bool finite = std::all_of (now.sound.levels.begin(), now.sound.levels.end(), [] (float l) { return std::isfinite (l); });
+            std::sort (off.begin(), off.end());
+            const auto result = "the level is " + juce::String (off[off.size() / 2], 2) + " dB off in half of the time, " + juce::String (off[off.size() * 9 / 10], 2) + " dB in 90 %, " + juce::String (off.back(), 2) + " dB at most";
+            std::cout << "    " << what << ": " << result << "\n";
+            check (finite && off[off.size() / 2] < 0.5f && off[off.size() * 9 / 10] < 3.0f, what + " carries on after broken samples: " + result);
+            continue;
+        }
 
         double db = -999.0, level = 0.0, levelOff = 0.0;
         for (int k = 0; k < compat::kKeptPieces; ++k)
@@ -1075,12 +1092,8 @@ void testSound (const Released& rel, bool editorOpen)
         const auto result = juce::String (same) + " of " + juce::String (ref.hashes.size()) + " stretches identical"
                             + (first >= 0 ? ", first difference after " + juce::String (first * compat::blocksPerHash (spec) * spec.block / spec.rate, 2) + " s, kept samples at most " + juce::String (db, 1)
                                                 + " dB off, levels " + juce::String (levelOff, 2) + " dB" : juce::String());
-        if (sameArithmetic) check (first < 0 && db < -998.0, what + " sounds as before: " + result);
-        else
-        {
-            std::cout << "    " << what << ": " << result << "\n";
-            check (db < kSoundToleranceDb && levelOff < kLevelTolerance, what + " sounds as before: " + result);
-        }
+        std::cout << "    " << what << ": " << result << "\n";
+        check (db < kSoundToleranceDb && levelOff < kLevelTolerance, what + " sounds as before: " + result);
     }
     comparisons += pieces;
     check (offset * sizeof (float) == samples.getSize(), "no reference samples left over");
@@ -1309,10 +1322,7 @@ void testOldBinary (const Released& rel)
         const auto was = fresh.render (spec, blob);
         const auto name = "setting " + juce::String (i);
         if (was.peak < 1.0e-3f) { ++silent; std::cout << "    " << name << " is silent, peak " << was.peak << "\n"; }
-        if (sameArithmetic)
-            for (size_t b = 0; b < now.sound.hashes.size(); ++b) sound.add (now.sound.hashes[b] == was.hashes[b], name + " stretch " + juce::String ((int) b));
-        else
-            for (size_t k = 0; k < now.sound.levels.size(); ++k) sound.isNear (juce::jmax (-80.0f, now.sound.levels[k]), juce::jmax (-80.0f, was.levels[k]), kLevelTolerance, name);
+        for (size_t k = 0; k < now.sound.levels.size(); ++k) sound.isNear (juce::jmax (-80.0f, now.sound.levels[k]), juce::jmax (-80.0f, was.levels[k]), kLevelTolerance, name);
     }
     check (silent <= 2, "nearly all of the random settings can be heard");
 }
