@@ -49,6 +49,9 @@ and isn't reset, so the capture and the test do the same steps before they play 
 - Optimised arm64 Mac builds (the references' own arithmetic): loaded values and every sample must be identical.
   Values that went through a second save or preset may be off by 2e-7, because the released version's are too. There the test
   compares the numbers both write to the session file, exactly.
+- Sessions with Tape, Tube or the compressor's tube colour: those were rebuilt on analog models after 0.1.1, so the renders are a
+  reference for level only (1.25 dB in every stretch above -50 dB), and an open window must not change the sound. The random settings
+  in the released AU leave them off.
 - Other builds (Intel, Windows, Debug): values 1e-6, kept samples -30 dB in each piece, levels 0.25 dB. The same code built for
   arm64 without fused multiply-add is at most -38.9 dB and 0.05 dB off (one preset; nearly all are below -70 dB), and no further with
   1e-6 of noise added to the voice. Try it with `-DCMAKE_CXX_FLAGS="-ffp-contract=off -DSTVOX_OTHER_ARITHMETIC"`.

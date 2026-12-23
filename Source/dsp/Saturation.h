@@ -6,9 +6,11 @@ namespace stvox
 
 /** Saturation, 4x oversampled, with the compressor's tube colour in the same oversampled section.
 
-      Tape      soft and round, highs give way first
-      Tube      asymmetric: even harmonics, warm
+      Tape      a magnetic coating: soft and round, loud highs give way first
+      Tube      a triode whose resting point moves: even harmonics that grow into the note
       Digital   hard-edged clipping
+
+    Tape, Tube and the compressor's tube colour are the shell's analog parts (st_shell/dsp/Analog.h).
 
     Drive is loudness compensated (measured per type on a voice-like signal), so Mix compares fairly. The low cut keeps
     everything below it clean. */
@@ -37,8 +39,10 @@ private:
     st::dsp::DelayLine clean;
     double fs = 48000.0;
     int latency = 0;
-    std::array<st::dsp::OnePole, 2> split, emphasis, deEmphasis;
-    std::array<st::dsp::DcBlocker, 2> dc;
+    std::array<st::dsp::OnePole, 2> split;
+    std::array<st::dsp::DcBlocker, 2> dc, driveDc;
+    std::array<st::dsp::analog::Colour, 2> colour, tubeColour;
+    bool colourRuns = false, tubeRuns = false;      // not running, they start at rest
     st::dsp::LinearSmoother mix, drive, tube, output { 1.0f }, engaged;
     juce::AudioBuffer<float> wet;
     float lastSplit = 0.0f;

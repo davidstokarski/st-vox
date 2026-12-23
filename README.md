@@ -57,7 +57,7 @@ opens the settings that are rarely needed.
 - **Compressor**: **Opto** (smooth, with tube colour), **FET** (fast and forward), **Multi** (three bands pulled
   together from above and below). The level is made up automatically. **Mix** blends the dry voice back in for parallel
   compression; under More are **Attack**, **Release**, **Ignore Below** (so plosives can't pump it) and **Tube**.
-- **Saturation**: Tape, Tube or Digital, 4x oversampled and level-matched. Below **Low Cut** the voice stays clean.
+- **Saturation**: Tape and Tube (analog models) or Digital, 4x oversampled and level-matched. Below **Low Cut** the voice stays clean.
 
 ## Harmonies
 

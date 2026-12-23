@@ -42,6 +42,9 @@ constexpr double kPlainTolerance = 2.0e-6;
 // doesn't fuse, and again with 1e-6 of noise on top of the voice: at most -38.9 dB (Sung by Nobody; nearly all below -70 dB) and 0.05 dB.
 // The engine has become faster since the references were made and rounds differently, so this counts on every CPU.
 constexpr double kSoundToleranceDb = -30.0, kLevelTolerance = 0.25;
+// Tape, Tube and the compressor's tube colour were rebuilt on analog models after 0.1.1 and are meant to sound different. Sessions
+// that use them keep their level, in every stretch above -50 dB; all others the samples themselves, as ever.
+constexpr double kColouredLevelTolerance = 1.25;
 constexpr double kQuietest = 1.0e-7;   // nothing below -140 dBFS counts
 
 const char* const released = "0.1.0";
@@ -1053,6 +1056,16 @@ Played render (const compat::RenderSpec& spec, const juce::MemoryBlock& state, b
     return out;
 }
 
+/** Whether the rebuilt colours can be heard in a session. */
+bool isColoured (const compat::RenderSpec& spec, const juce::MemoryBlock& state)
+{
+    StVoxProcessor p;
+    load (p, state);
+    auto plain = [&p] (const juce::String& id) { return p.apvts.getRawParameterValue (id)->load(); };
+    const bool drive = plain (ids::satOn) > 0.5f && plain (ids::satMix) > 0.05f && (SatType) juce::roundToInt (plain (ids::satType)) != SatType::digital;
+    return spec.automation || drive || (plain (ids::compOn) > 0.5f && plain (ids::compTube) > 0.05f);
+}
+
 /** The same samples come out as from the released binary, unless the pitch engine is at work: all of them on the same CPU type, else closely. */
 void testSound (const Released& rel, bool editorOpen)
 {
@@ -1109,6 +1122,19 @@ void testSound (const Released& rel, bool editorOpen)
             continue;
         }
 
+        const bool coloured = isColoured (spec, session (spec.state));
+        if (coloured && editorOpen)
+        {
+            const auto closed = render (spec, session (spec.state), false);
+            double sum = 0.0, diff = 0.0;
+            for (size_t i = 0; i < length; ++i)
+            {
+                sum += (double) closed.sound.kept[i] * closed.sound.kept[i];
+                diff += ((double) now.sound.kept[i] - closed.sound.kept[i]) * ((double) now.sound.kept[i] - closed.sound.kept[i]);
+            }
+            const double off = diff > 0.0 ? 10.0 * std::log10 (diff / juce::jmax (1.0e-20, sum)) : -999.0;
+            check (off < kSoundToleranceDb, what + " sounds the same as with the window closed: " + juce::String (off, 1) + " dB off");
+        }
         double db = -999.0, level = 0.0, levelOff = 0.0;
         for (int k = 0; k < compat::kKeptPieces; ++k)
         {
@@ -1121,7 +1147,7 @@ void testSound (const Released& rel, bool editorOpen)
             level += sum;
             if (diff > 0.0) db = juce::jmax (db, 10.0 * std::log10 (diff / juce::jmax (sum, perPiece * kQuietest * kQuietest)));
         }
-        for (int k = 0; k < compat::kLevels; ++k) levelOff = juce::jmax (levelOff, (double) std::abs (juce::jmax (-80.0f, now.sound.levels[(size_t) k]) - juce::jmax (-80.0f, ref.levels[(size_t) k])));
+        for (int k = 0; k < compat::kLevels; ++k) if (! coloured || ref.levels[(size_t) k] > -50.0f) levelOff = juce::jmax (levelOff, (double) std::abs (juce::jmax (-80.0f, now.sound.levels[(size_t) k]) - juce::jmax (-80.0f, ref.levels[(size_t) k])));
         check (level > 0.0, what + ": the reference isn't silent");
         worst = juce::jmax (worst, db);
         worstLevel = juce::jmax (worstLevel, levelOff);
@@ -1136,8 +1162,9 @@ void testSound (const Released& rel, bool editorOpen)
         const auto result = juce::String (same) + " of " + juce::String (ref.hashes.size()) + " stretches identical"
                             + (first >= 0 ? ", first difference after " + juce::String (first * compat::blocksPerHash (spec) * spec.block / spec.rate, 2) + " s, kept samples at most " + juce::String (db, 1)
                                                 + " dB off, levels " + juce::String (levelOff, 2) + " dB" : juce::String());
-        std::cout << "    " << what << ": " << result << "\n";
-        check (db < kSoundToleranceDb && levelOff < kLevelTolerance, what + " sounds as before: " + result);
+        std::cout << "    " << what << (coloured ? " (coloured): " : ": ") << result << "\n";
+        if (coloured) check (levelOff < kColouredLevelTolerance, what + " is as loud as before: " + result);
+        else          check (db < kSoundToleranceDb && levelOff < kLevelTolerance, what + " sounds as before: " + result);
     }
     comparisons += pieces;
     check (offset * sizeof (float) == samples.getSize(), "no reference samples left over");
@@ -1354,7 +1381,7 @@ void testOldBinary (const Released& rel)
     {
         StVoxProcessor p;
         for (auto* q : p.getParameters()) q->setValueNotifyingHost (random.nextFloat());
-        for (auto* id : { "bypass", "ess_listen", "main_mute" }) p.param (id).setValueNotifyingHost (0.0f);
+        for (auto* id : { "bypass", "ess_listen", "main_mute", "sat_on", "comp_tube" }) p.param (id).setValueNotifyingHost (0.0f);
         p.param ("in_gain").setValueNotifyingHost (0.45f);
         p.param ("out_gain").setValueNotifyingHost (0.5f);
         p.param ("main_level").setValueNotifyingHost (0.9f);

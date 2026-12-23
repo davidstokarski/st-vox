@@ -11,73 +11,34 @@ namespace
     constexpr float kMaxDriveDb = 30.0f;
     constexpr int kSteps = 32;
 
+    using analog::Colour;
+    constexpr Colour::Kind kindOf (SatType type) noexcept { return type == SatType::tube ? Colour::Kind::tube : Colour::Kind::tape; }
+
     float raw (SatType type, float u) noexcept
     {
-        switch (type)
-        {
-            case SatType::tape: return std::tanh (u);
-            case SatType::tube:
-            {
-                constexpr float bias = 0.42f;
-                const float t = 0.39693043f;                     // tanh (bias)
-                return (std::tanh (0.85f * u + bias) - t) / (0.85f * (1.0f - t * t));
-            }
-            case SatType::digital:
-            default:
-            {
-                const float a = std::abs (u);
-                if (a <= 0.8f) return u;
-                const float y = a >= 1.2f ? 1.0f : a - (a - 0.8f) * (a - 0.8f) / 0.8f;    // short knee, then flat
-                return u < 0.0f ? -y : y;
-            }
-        }
+        if (type != SatType::digital) return Colour::shape (kindOf (type), u);
+        const float a = std::abs (u);
+        if (a <= 0.8f) return u;
+        const float y = a >= 1.2f ? 1.0f : a - (a - 0.8f) * (a - 0.8f) / 0.8f;    // short knee, then flat
+        return u < 0.0f ? -y : y;
     }
 
-    /** raw (type, x[i]) for a block (4-wide SIMD). */
-    void shapeBlock (SatType type, float* x, int n) noexcept
+    /** raw (digital, x[i]) for a block (4-wide SIMD). */
+    void clipBlock (float* x, int n) noexcept
     {
         int i = 0;
-        switch (type)
+        const Float4 v08 = four (0.8f), v12 = four (1.2f), vInv08 = four (1.25f), vOne = four (1.0f), vZero = four (0.0f);
+        for (; i + 4 <= n; i += 4)
         {
-            case SatType::tape:
-                for (; i + 4 <= n; i += 4) store4 (x + i, quickTanh (load4 (x + i)));
-                for (; i < n; ++i) x[i] = quickTanh (x[i]);
-                break;
-            case SatType::tube:
-            {
-                constexpr float bias = 0.42f;
-                constexpr float t = 0.39693043f;
-                constexpr float invScale = 1.0f / (0.85f * (1.0f - t * t));
-                const Float4 v085 = four (0.85f), vBias = four (bias), vT = four (t), vInv = four (invScale);
-                for (; i + 4 <= n; i += 4)
-                    store4 (x + i, (quickTanh (v085 * load4 (x + i) + vBias) - vT) * vInv);
-                for (; i < n; ++i) x[i] = (quickTanh (0.85f * x[i] + bias) - t) * invScale;
-                break;
-            }
-            case SatType::digital:
-            default:
-            {
-                const Float4 v08 = four (0.8f), v12 = four (1.2f), vInv08 = four (1.25f), vOne = four (1.0f), vZero = four (0.0f);
-                for (; i + 4 <= n; i += 4)
-                {
-                    const Float4 u = load4 (x + i);
-                    const Float4 a = magnitude (u);
-                    const Float4 d = a - v08;
-                    const Float4 bent = a - (d * d) * vInv08;
-                    const Float4 y = ifLarger (a, v12, vOne, bent);
-                    const Float4 over = ifLarger (vZero, u, -y, y);
-                    store4 (x + i, ifLarger (a, v08, over, u));
-                }
-                for (; i < n; ++i)
-                {
-                    const float u = x[i], a = std::abs (u);
-                    const float bent = a - (a - 0.8f) * (a - 0.8f) * 1.25f, y = a >= 1.2f ? 1.0f : bent;
-                    const float over = u < 0.0f ? -y : y;
-                    x[i] = a <= 0.8f ? u : over;
-                }
-                break;
-            }
+            const Float4 u = load4 (x + i);
+            const Float4 a = magnitude (u);
+            const Float4 d = a - v08;
+            const Float4 bent = a - (d * d) * vInv08;
+            const Float4 y = ifLarger (a, v12, vOne, bent);
+            const Float4 over = ifLarger (vZero, u, -y, y);
+            store4 (x + i, ifLarger (a, v08, over, u));
         }
+        for (; i < n; ++i) x[i] = raw (SatType::digital, x[i]);
     }
 
     /** Gain that gives a voice-like signal at -18 dBFS its loudness back, per type and drive. */
@@ -139,10 +100,8 @@ void Saturation::prepare (double sampleRate, int maxBlock)
     clean.setDelay (latency);
     const double high = fs * (1 << kFactorIndex);
     for (auto& f : split) { f.setType (OnePoleType::lowPass); f.prepare (high, 1); }
-    // tape: the highs hit the curve harder and come back by the same amount
-    for (auto& f : emphasis)   { f.setType (OnePoleType::highPass); f.prepare (high, 1); f.setCutoff (3500.0); }
-    for (auto& f : deEmphasis) { f.setType (OnePoleType::highPass); f.prepare (high, 1); f.setCutoff (3500.0 / 1.7); }
-    for (auto& f : dc) f.prepare (high, 1, 8.0);
+    for (auto* set : { &colour, &tubeColour }) for (auto& f : *set) f.prepare (high);
+    for (auto* set : { &dc, &driveDc }) for (auto& f : *set) f.prepare (high, 1, 8.0);
     for (auto* s : { &mix, &drive, &tube, &output }) s->prepare (fs, 15.0);
     engaged.prepare (fs, 8.0);
     wet.setSize (2, maxBlock);
@@ -157,8 +116,9 @@ void Saturation::reset() noexcept
 {
     oversampler.reset();
     clean.reset();
-    for (auto* a : { &split, &emphasis, &deEmphasis }) for (auto& f : *a) f.reset();
-    for (auto& f : dc) f.reset();
+    for (auto& f : split) f.reset();
+    for (auto* set : { &dc, &driveDc }) for (auto& f : *set) f.reset();
+    colourRuns = tubeRuns = false;
     for (auto* s : { &mix, &drive, &tube, &output, &engaged }) s->setCurrentAndTarget (s->getTarget());
     type = nextType;
     typeFade = 1.0f;
@@ -226,7 +186,7 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
         const float c1 = steadyDrive ? c0 : table.at (type, drive1);
 
         jassert (n <= kBlock);
-        alignas (16) float ramp[kBlock * factor], u[kBlock * factor], low[kBlock * factor], side[kBlock * factor];
+        alignas (16) float ramp[kBlock * factor], u[kBlock * factor], low[kBlock * factor];
         if (! steadyTube || ! steadyDrive || ! steadyMix)
         {
             const float invTotal = 1.0f / (float) total;
@@ -234,6 +194,14 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
         }
         const int tubes = tube0 > 0.0f || tube1 > 0.0f ? (tube1 > 0.0f ? total : total - 1) : 0;
         const int mixed = m0 > 0.0f || m1 > 0.0f ? (m1 > 0.0f ? total : total - 1) : 0;
+        if (tubes > 0 && ! tubeRuns) for (auto& f : tubeColour) f.reset (Colour::Kind::tube);
+        if (mixed > 0 && ! colourRuns)
+        {
+            for (auto& f : colour) f.reset (kindOf (type));
+            for (auto& f : driveDc) f.reset();
+        }
+        tubeRuns = tubes > 0;
+        colourRuns = mixed > 0;
         for (int c = 0; c < nc; ++c)
         {
             float* d = up.getChannelPointer ((size_t) c);
@@ -255,7 +223,7 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
                         u[i] = d[i] * (1.0f + 3.0f * t);
                     }
                 }
-                shapeBlock (SatType::tube, u, tubes);
+                tubeColour[(size_t) c].process (Colour::Kind::tube, u, tubes);
                 dc[(size_t) c].process (u, tubes, 0);
                 if (steadyTube)
                 {
@@ -290,15 +258,6 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
                 }
                 else std::copy_n (d, mixed, u);
 
-                if (type == SatType::tape)
-                {
-                    std::copy_n (u, mixed, side);
-                    emphasis[(size_t) c].process (side, mixed, 0);
-                    const Float4 v07 = four (0.7f);
-                    int i = 0;
-                    for (; i + 4 <= mixed; i += 4) store4 (u + i, load4 (u + i) + v07 * load4 (side + i));
-                    for (; i < mixed; ++i) u[i] += 0.7f * side[i];
-                }
                 if (steadyDrive)
                 {
                     const Float4 vg = four (g0);
@@ -309,7 +268,9 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
                 else
                     for (int i = 0; i < mixed; ++i) u[i] *= g0 + ramp[i] * (g1 - g0);
 
-                shapeBlock (type, u, mixed);
+                if (type == SatType::digital) clipBlock (u, mixed);
+                else                          colour[(size_t) c].process (kindOf (type), u, mixed);
+                if (type == SatType::tube) driveDc[(size_t) c].process (u, mixed, 0);      // an uneven curve moves the rest position
 
                 if (steadyDrive)
                 {
@@ -321,15 +282,6 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
                 else
                     for (int i = 0; i < mixed; ++i) u[i] *= c0 + ramp[i] * (c1 - c0);
 
-                if (type == SatType::tape)
-                {
-                    std::copy_n (u, mixed, side);
-                    deEmphasis[(size_t) c].process (side, mixed, 0);
-                    const Float4 vk = four (0.7f / 1.7f);
-                    int i = 0;
-                    for (; i + 4 <= mixed; i += 4) store4 (u + i, load4 (u + i) - vk * load4 (side + i));
-                    for (; i < mixed; ++i) u[i] -= (0.7f / 1.7f) * side[i];
-                }
                 if (steadyMix)
                 {
                     if (juce::exactlyEqual (m0, 1.0f))
@@ -380,10 +332,11 @@ void Saturation::process (float* const* x, int nc, int n, const Params& p) noexc
         if (type != nextType && typeFade <= 0.0f)
         {
             type = nextType;
-            for (auto* a : { &split, &emphasis, &deEmphasis }) for (auto& f : *a) f.reset();
+            for (auto& f : split) f.reset();
+            colourRuns = false;
         }
     }
-    else { type = nextType; typeFade = 1.0f; mix.skip (n); drive.skip (n); tube.skip (n); }
+    else { colourRuns = tubeRuns = false; type = nextType; typeFade = 1.0f; mix.skip (n); drive.skip (n); tube.skip (n); }
 
     for (int c = 0; c < nc; ++c) clean.processChannel (c, x[c], n);
     clean.advance (n);
