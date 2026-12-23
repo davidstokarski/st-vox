@@ -7,6 +7,10 @@ namespace stvox
 
 /** Eight harmony voices sung by the processed lead vocal.
 
+    A voice has a line of its own: the note that belongs to the lead's note. It sings that with the lead's vibrato and
+    drift on top. While the lead is on its way from one note to the next, the voice is on its way between its own two notes,
+    just as far along: the interval changes gradually with the lead's pitch and not at the moment the lead's note does.
+
     Scale mode: each voice follows the lead at an interval (scale steps; semitones in Chromatic). MIDI mode: the voices
     are shared out evenly over the held notes. Voices are PSOLA resyntheses of the lead at the pitch marks of Tune. */
 class Harmonizer
@@ -54,7 +58,9 @@ private:
     struct State
     {
         PsolaVoice psola;
-        float gain = 0.0f, semitones = 0.0f, pan = 0.0f, formant = 0.0f;
+        float gain = 0.0f, pan = 0.0f;
+        float line = 0.0f, glide = 0.0f;     // the note of the voice; what is left of the last one after a change of the settings
+        int setting = 0;
         bool started = false;
         // slow random movement: a smoothed walk toward random points
         float pitchNow = 0.0f, pitchGoal = 0.0f, timeNow = 0.0f, timeGoal = 0.0f;
@@ -65,6 +71,7 @@ private:
     };
     void assignVoices (const Params&) noexcept;
     void wander (State&, int n) noexcept;
+    void describe (Mark&) noexcept;
 
     double fs = 48000.0;
     int latency = 0;
@@ -83,9 +90,9 @@ private:
     int numSung = 0;
     bool notesChanged = false, waitingForNew = false;
     int lastSetup = -1;
-    float slowNote = 0.0f;           // the lead's pitch without its vibrato
-    int slowTarget = -1;
-    float slowGain = 1.0f;
+    // the lead, taken apart: the pitch it moves around and whether it is on its way
+    float centre = 0.0f, calm = 0.0f, settled = 0.0f, stillFor = 0.0f, lastNote = 0.0f;
+    bool leadSounds = false;
     float levelDecay64 = 0.99f;
 };
 

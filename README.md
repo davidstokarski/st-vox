@@ -29,7 +29,8 @@ or copy `ST Vox.vst3` to `~/.vst3/`.
 ## Quick start
 
 1. Put ST Vox on the vocal track. Leave **Voice** on Mono for a single voice; Stereo is for doubles, groups and finished stems.
-2. Set the song's **Key** at the top right. Tune corrects to it and the harmonies follow it.
+2. Set the song's **Key** at the top right. Tune corrects to it and the harmonies follow it. If you don't know the key, click the
+   small waveform beside **Key** and sing: ST Vox sets key and scale once they are clear, after 8 to 25 seconds of singing.
 3. Click the preset name and try a few: the list stays open while you listen, and the star keeps favorites for every
    project. Or switch modules on one by one; a click on a card opens its controls and its display.
 4. Open **Shape**, click **Analyze** and play about ten seconds of the vocal. Then choose a target.

@@ -208,6 +208,9 @@ struct SnapshotApp : juce::JUCEApplicationBase
         }, "18_effects_multitap", 1.0f, Section::effects });
         add ({ [=, &p] { wet(); setParam (p, ids::delayType, 3.0f); setParam (p, ids::inputMode, 1.0f); setParam (p, ids::modSync, 1.0f); }, "19_effects_dual_stereo", 1.0f, Section::effects });
         add ({ chain, "20_scale_editor", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { e.openScaleEditor(); } });
+        const auto listen = [&p] { p.startKeyDetection(); };
+        add ({ [=] { chain(); listen(); }, "20_key_listening", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { e.openScaleEditor(); }, 420 });
+        add ({ [=] { chain(); listen(); }, "20_key_found", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { e.openScaleEditor(); }, 2400 });
         add ({ [=, &p] { chain(); setParam (p, ids::bypass, 1.0f); }, "21_bypass", 1.0f });
         add ({ chain, "22_small_eq", 0.75f, Section::correction, Module::eq });
         add ({ [=] { chain(); voicing (4); }, "23_small_harmonies", 0.75f, Section::harmonies });

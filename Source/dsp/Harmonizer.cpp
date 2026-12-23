@@ -29,7 +29,7 @@ void Harmonizer::reset() noexcept
     }
     for (auto* pair : { &lowCut, &highCut })
         for (auto& f : *pair) f.reset();
-    slowTarget = -1;
+    leadSounds = false;
     for (int v = 0; v < limits::numVoices; ++v) { meterNote[(size_t) v] = 0.0f; meterLevel[(size_t) v] = 0.0f; midiNote[(size_t) v] = -1; }
 }
 
@@ -146,6 +146,40 @@ void Harmonizer::wander (State& s, int n) noexcept
     s.timeNow += juce::jmin (1.0f, k * 0.5f) * (s.timeGoal - s.timeNow);
 }
 
+/** Tells the lead's vibrato and drift from its way to another note. */
+void Harmonizer::describe (Mark& m) noexcept
+{
+    const float seconds = m.period / (float) fs;
+    auto toward = [seconds] (float& value, float goal, float time) { value += (1.0f - std::exp (-seconds / time)) * (goal - value); };
+    if (! leadSounds) { centre = calm = m.note; stillFor = 0.0f; settled = 1.0f; }
+    else if (std::abs (m.note - lastNote) > 0.4f) centre = calm = m.note;         // tuned hard: from one note straight to another
+    leadSounds = true;
+    lastNote = m.note;
+    toward (calm, m.note, 0.03f);
+    stillFor = std::abs (m.note - calm) < 0.2f ? stillFor + seconds : 0.0f;
+    const bool swings = m.vibrato > 0.5f && std::abs (m.note - (float) m.target) < 1.6f, onNote = std::abs (m.note - (float) m.target) < 0.35f;
+    const bool there = swings || onNote || stillFor > 0.05f;
+    toward (settled, there ? 1.0f : 0.0f, there ? 0.04f : 0.006f);
+    // the centre follows quickly on the way to another note, slowly on one
+    const float away = std::abs (m.note - centre);
+    toward (centre, m.note, swings ? 0.25f : away > 0.45f || ! there ? 0.004f : 0.15f);
+    m.sway = settled * juce::jlimit (-1.5f, 1.5f, m.note - centre);
+    m.settled = settled;
+}
+
+/** The semitones between a voice and a lead that is between two notes: each note of the scale has its own interval, and they
+    blend into each other halfway. */
+static float intervalBetween (float lead, int interval, Scale scale, ScaleMask mask) noexcept
+{
+    int below = nearestScaleNote (lead, mask);
+    if ((float) below > lead) below = moveInScale (below, -1, mask);
+    const int above = moveInScale (below, 1, mask);
+    const float a = (float) intervalToSemitones (below, interval, scale, mask), b = (float) intervalToSemitones (above, interval, scale, mask);
+    constexpr float kFlat = 0.2f;                      // semitones around a note that belong to it alone
+    const float way = juce::jlimit (0.0f, 1.0f, (lead - (float) below - kFlat) / juce::jmax (0.2f, (float) (above - below) - 2.0f * kFlat));
+    return a + way * (b - a);
+}
+
 bool Harmonizer::isActive (const Params& p) const noexcept
 {
     if (! p.on) return false;
@@ -160,23 +194,13 @@ void Harmonizer::process (const float* in, int n, const MarkTrack& source, int m
     juce::FloatVectorOperations::clear (outR, n);
     ring.write (in, n);
 
-    // the lead's marks, moved to where they are in this signal, with the pitch they vibrate around
+    // the lead's marks, moved to where they are in this signal
     for (marksRead = juce::jmax (marksRead, source.oldest()); marksRead < source.size(); ++marksRead)
     {
         Mark m = source[marksRead];
-        const float seconds = m.period / (float) fs;
         m.time += markDelay;
-        if (m.voiced)
-        {
-            if (m.target != slowTarget) { slowNote = m.note; slowGain = 0.0f; }
-            slowTarget = m.target;
-            slowGain += seconds;
-            // quick at first, then slow: the first moments set the pitch, later movement counts as vibrato
-            const float time = juce::jlimit (0.03f, 0.22f, slowGain);
-            slowNote += (1.0f - std::exp (-seconds / time)) * (m.note - slowNote);
-            m.centre = slowNote;
-        }
-        else slowTarget = -1;
+        if (m.voiced) describe (m);
+        else leadSounds = false;
         marks.add (m);
     }
 
@@ -224,17 +248,38 @@ void Harmonizer::process (const float* in, int n, const MarkTrack& source, int m
         s.psola.render (ring, marks, t0, mono, n, settings, [&] (const Mark& m, double)
         {
             if (! m.voiced) { note = 0.0f; return 1.0f; }
-            float semis;
-            if (p.midi) semis = (float) s.note - (p.snap ? m.note : m.centre);
+            float line, goal;
+            int setting;
+            if (p.midi)
+            {
+                setting = s.note;
+                line = (float) s.note;
+                goal = line + (p.snap ? 0.0f : m.sway);
+            }
             else
             {
-                semis = (float) (intervalToSemitones (m.target, voice.interval, p.scale, p.mask) + 12 * voice.octave);
-                if (p.snap) semis += (float) m.target - m.note;
+                setting = voice.interval * 64 + voice.octave;
+                const float own = (float) intervalToSemitones (m.target, voice.interval, p.scale, p.mask), octaves = 12.0f * (float) voice.octave;
+                line = (float) m.target + own + octaves;
+                if (p.snap) goal = line;
+                else
+                {
+                    const float moving = p.scale == Scale::chromatic || m.settled > 0.999f ? own : intervalBetween (m.note, voice.interval, p.scale, p.mask);
+                    goal = m.note + octaves + moving + m.settled * (own - moving);
+                }
             }
-            if (! s.started) { s.started = true; s.semitones = semis; }
-            else s.semitones += (1.0f - std::exp (-m.period / (float) (fs * 0.012))) * (semis - s.semitones);
-            note = m.note + s.semitones;
-            return std::exp2 ((s.semitones + cents * 0.01f) / 12.0f);
+            // another key, interval or octave: a short glide. The lead's own steps are followed as they are, snapped ones a little rounder
+            if (! s.started) { s.started = true; s.glide = 0.0f; }
+            else
+            {
+                if (setting != s.setting) s.glide += s.line - line;
+                else if (p.snap && ! p.midi) s.glide += s.line - line;
+                s.glide *= std::exp (-m.period / (float) (fs * (p.snap && ! p.midi ? 0.008 : 0.012)));
+            }
+            s.setting = setting;
+            s.line = line;
+            note = goal + s.glide;
+            return std::exp2 ((note - m.note + cents * 0.01f) / 12.0f);
         });
         if (note > 0.0f) meterNote[(size_t) v] = note;
 

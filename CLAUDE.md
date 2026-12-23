@@ -37,13 +37,24 @@ Plugin-specific notes:
 - Routing: `Engine::Routing` (Mixing / Tracking, Mono / Stereo, Tune on in Tracking) is the only thing that changes the
   latency. It is re-timed on the message thread (`StVoxProcessor::applyPendingChanges`, inside `suspendProcessing`);
   everything else is allocation-free. `processBlock` works in chunks of at most 64 samples.
-- DSP (`Source/dsp/`): `Engine.h` has the signal flow. `Pitch` is the heart: `PitchTracker` reads the pitch from a
-  *darkened* copy of the voice (a vowel can ring its second harmonic above the fundamental: without the tilt "ah" around
-  F4 reads an octave high) but places the pitch marks on the plain low-passed copy (on the dark one G2 no longer
-  nulls). `PsolaVoice` resynthesises from grains at the marks and matches their loudness to the source
-  (`loudness()`): an "ee" shifted up an octave would otherwise lose 19 dB. `Tune` hands its marks on to
-  `Harmonizer` and the `Doubler` (two more PSOLA takes of the lead), so nobody needs a second analysis. Effects run delay,
-  modulation, doubler, reverb, so that the first three can send into the reverb. `Scales.*` has scales, intervals and the voicings.
+- DSP (`Source/dsp/`): `Engine.h` has the signal flow. `Pitch` is the heart. `PitchTracker` keeps the best few periods of every
+  frame (and "no voice") as candidates and takes the cheapest path through them, so what comes later can still correct what
+  came before; the costs are at the top of `analyse()`. It reads the pitch from a *darkened* copy of the voice (a vowel can ring
+  its second harmonic above the fundamental: without the tilt "ah" around F4 reads an octave high) but places the pitch marks
+  on the plain low-passed copy (on the dark one G2 no longer nulls). A note keeps the place in the waveform its first mark got:
+  that is chosen over several periods, and again while the voice is still rising out of near silence. `PsolaVoice` resynthesises
+  from grains at the marks and matches their loudness to the source (`loudness()`): an "ee" shifted up an octave would otherwise
+  lose 19 dB. `Tune`: `NoteChooser` decides on the note by the cheapest path as well (a price per change, more in a vibrato). It
+  hands its marks on to `Harmonizer` and the `Doubler` (two more PSOLA takes of the lead), so nobody needs a second analysis.
+  Harmonies have a line of their own: the interval changes with the lead's pitch on its way to the next note, a MIDI voice stays
+  on its key and takes over only vibrato and drift. Effects run delay, modulation, doubler, reverb, so that the first three can
+  send into the reverb. `Scales.*` has scales, intervals and the voicings.
+- Key detection (`KeyFinder`, owned by `Tune`): hears the notes before Tune moves them, takes off how flat or sharp the singer is,
+  and asks for every root and scale how likely the melody is there (time held, how often, first note, phrase ends). `certainty` is
+  about the notes of the scale: relative keys share them and count together. Fewer than four notes, or a melody that fits no scale,
+  is "No clear key" and changes nothing; pentatonics are never chosen. The processor's timer sets root and scale as one undo step
+  (`storeDetectedKey`), also with the window closed. `finish()` answers on the message thread, because a stopped host sends no audio.
+  No parameter and nothing in the state. UI: `KeyEar`, `KeyProgress` and the row below the keys in `ScalePopover`.
 - AU: one bundle registers two components, `aufx` "ST Vox" and `aumf` "ST Vox (MIDI)" (see the end of `CMakeLists.txt`),
   because Audio Units only get MIDI as music effects and those can't be inserted on an audio track in Logic.
 - Factory presets (`Source/FactoryPresets.cpp`) must not count on a key (it is locked by default): outside the category
@@ -52,10 +63,17 @@ Plugin-specific notes:
   `Correction` (card row and the open card's controls), `Displays` (pitch, dynamics, spectrum), `Miniature` (the cards'
   live pictures), `Harmonies`, `Effects`, `Controls` (the few control types), `Presets` (browser over the header's preset name), `Strip` (multi-view).
   `PeakTap::read()` empties the tap, so each has exactly one reader.
-- Verify: `StVoxPluginTests [names]` (transparency, tune, tracking, octaves, harmonies, gate, shape, deesser, eq, compressor,
+- Verify: `StVoxPluginTests [names]` (transparency, tune, tracking, octaves, harmonies, singer, key, gate, shape, deesser, eq, compressor,
   order, stereo, saturation, effects, doubler, limiter, stress, session, presets, browser, ui, editor, cpu), `--snapshot <dir> [filters]` (look at the PNGs; `--snapshot docs docs_`
   renews the pictures in `docs/`, then scale them to 1600 px), `auval -v aufx Stvx StAu`, `auval -v aumf Stvx StAu`.
   `--render in.wav out.wav [id=value ...]` renders a file latency-compensated, `--voice out.wav` writes the synthetic singer.
+- `--bench [scenarios] [--all]` puts numbers on Tune (pitch, pulses missed, colour of a transposition, time on another note than the
+  one meant) with a singer who is hard to follow (`tests/Singer.h`); `singer` in the normal tests holds the limits. Compare it before
+  and after every change to `Pitch` or `Tune`. `--marks in.wav out.csv` writes the pitch marks of a recording.
+- Sessions of 0.1.0 (`state-compat`): what doesn't follow the pitch must sound identical. Tune, harmonies and doubler have a new engine
+  since then: there latency, parameters and loudness are compared (`followsPitch()`).
 - The tests sing with a synthetic voice (`tests/Voice.h`). Check changes to Tune and the harmonies on real vocals too.
+- With `ST_COPY_AFTER_BUILD=ON` (see `build/CMakeCache.txt`) building the plug-in targets, or everything, replaces the plug-ins
+  installed in `~/Library/Audio/Plug-Ins`. While developing, build only `--target StVoxPluginTests`.
 - Release: `scripts/release.sh`.
 - Anything reusable belongs in st-shell, not here.

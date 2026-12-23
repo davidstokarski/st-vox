@@ -1,6 +1,6 @@
 // Sessions, presets and automation of 0.1.0 must come back unchanged: loads what the real 0.1.0 binary saved (tests/fixtures,
 // see the README there) and compares every parameter, the editor's state, the Shape analysis, the latency and the sound.
-// What this build saves must look the same as what 0.1.0 saved.
+// What this build saves must look the same as what 0.1.0 saved. Sessions that follow the pitch only have to be as loud (see followsPitch()).
 //   StVoxPluginTests --state-compat [parts]     parts (they can run at the same time): values states window sound sound-window released
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -986,7 +986,40 @@ void testWindow (const Released& rel)
 }
 
 //==============================================================================
-struct Played { compat::Rendered sound; int latency = 0; };
+struct Played { compat::Rendered sound; int latency = 0; bool pitched = false, keys = false; };
+
+/** Whether a session follows the pitch: Tune, the harmonies or the doubler. The pitch engine is a new one since the released
+    version (other notes are chosen, the pulses are marked elsewhere), so these can't give the same samples any more. They must
+    be as loud as before. Everything else must still sound identical. */
+bool followsPitch (StVoxProcessor& p)
+{
+    auto on = [&p] (const juce::String& id) { return p.param (id).getValue() >= 0.5f; };
+    bool voices = on (ids::midiOn);
+    for (int v = 0; v < limits::numVoices; ++v) voices = voices || on (ids::voice (v, "on"));
+    return (on (ids::correctionOn) && on (ids::tuneOn)) || (on (ids::harmoniesOn) && voices) || (on (ids::effectsOn) && on (ids::doublerOn));
+}
+
+/** The levels of a session that follows the pitch, in dB: the loudness of the whole, and how far a moment is off in 90 % of them.
+    A voice played on keys may be far from the lead, where its level depends more on where in the waveform the pulses are marked. */
+struct Loudness
+{
+    double whole = 0.0, moments = 0.0;
+    bool alike (bool keys) const { return std::abs (whole) < 1.0 && moments < (keys ? 4.5 : 2.5); }
+    juce::String text() const { return "loudness " + juce::String (whole, 2) + " dB off, 90 % of the moments within " + juce::String (moments, 2) + " dB"; }
+};
+Loudness compareLoudness (const std::vector<float>& now, const std::vector<float>& was)
+{
+    double a = 1.0e-9, b = 1.0e-9;
+    std::vector<double> off;
+    for (size_t k = 0; k < juce::jmin (now.size(), was.size()); ++k)
+    {
+        a += std::pow (10.0, 0.1 * now[k]);
+        b += std::pow (10.0, 0.1 * was[k]);
+        if (was[k] > -60.0f) off.push_back (std::abs (now[k] - was[k]));
+    }
+    std::sort (off.begin(), off.end());
+    return { 10.0 * std::log10 (a / b), off.empty() ? 0.0 : off[off.size() * 9 / 10] };
+}
 
 /** Loads a session the way the capture did, plays the reference signal; with the window open, it draws meanwhile. */
 Played render (const compat::RenderSpec& spec, const juce::MemoryBlock& state, bool editorOpen)
@@ -1014,17 +1047,19 @@ Played render (const compat::RenderSpec& spec, const juce::MemoryBlock& state, b
                               },
                               [&p] (const char* id, float v) { p.param (id).setValueNotifyingHost (v); });
     out.latency = p.getLatencySamples();
+    out.pitched = followsPitch (p);
+    out.keys = p.param (ids::midiOn).getValue() >= 0.5f;
     close();
     return out;
 }
 
-/** The same samples come out as from the released binary: all of them on the same CPU type, else closely. */
+/** The same samples come out as from the released binary, unless the pitch engine is at work: all of them on the same CPU type, else closely. */
 void testSound (const Released& rel, bool editorOpen)
 {
     std::cout << "  sound" << (editorOpen ? " with the window open" : "") << " (with a tolerance)\n";
     const auto samples = table ("renders.f32");
     size_t offset = 0;
-    int identical = 0, pieces = 0, number = 0;
+    int identical = 0, pieces = 0, number = 0, pitched = 0;
     double worst = -999.0, worstLevel = 0.0;
     for (auto& spec : compat::renderSpecs())
     {
@@ -1065,6 +1100,15 @@ void testSound (const Released& rel, bool editorOpen)
             continue;
         }
 
+        if (now.pitched)
+        {
+            const auto l = compareLoudness (now.sound.levels, ref.levels);
+            std::cout << "    " << what << " (follows the pitch): " << l.text() << "\n";
+            check (l.alike (now.keys), what + " is as loud as before: " + l.text());
+            ++pitched;
+            continue;
+        }
+
         double db = -999.0, level = 0.0, levelOff = 0.0;
         for (int k = 0; k < compat::kKeptPieces; ++k)
         {
@@ -1097,7 +1141,8 @@ void testSound (const Released& rel, bool editorOpen)
     }
     comparisons += pieces;
     check (offset * sizeof (float) == samples.getSize(), "no reference samples left over");
-    std::cout << "    " << identical << " of " << pieces << " stretches identical" << (worst > -998.0 ? ", kept samples at most " + juce::String (worst, 1) + " dB off, levels " + juce::String (worstLevel, 2) + " dB" : juce::String()) << "\n";
+    check (pieces > 0 && pitched > 0, "sessions with and without the pitch engine");
+    std::cout << "    " << pitched << " sessions follow the pitch; of the others " << identical << " of " << pieces << " stretches identical" << (worst > -998.0 ? ", kept samples at most " + juce::String (worst, 1) + " dB off, levels " + juce::String (worstLevel, 2) + " dB" : juce::String()) << "\n";
 }
 
 //==============================================================================
@@ -1322,7 +1367,13 @@ void testOldBinary (const Released& rel)
         const auto was = fresh.render (spec, blob);
         const auto name = "setting " + juce::String (i);
         if (was.peak < 1.0e-3f) { ++silent; std::cout << "    " << name << " is silent, peak " << was.peak << "\n"; }
-        for (size_t k = 0; k < now.sound.levels.size(); ++k) sound.isNear (juce::jmax (-80.0f, now.sound.levels[k]), juce::jmax (-80.0f, was.levels[k]), kLevelTolerance, name);
+        if (now.pitched)
+        {
+            const auto l = compareLoudness (now.sound.levels, was.levels);
+            std::cout << "    " << name << " (follows the pitch): " << l.text() << "\n";
+            check (l.alike (now.keys), name + " is as loud as in the released version: " + l.text());
+        }
+        else for (size_t k = 0; k < now.sound.levels.size(); ++k) sound.isNear (juce::jmax (-80.0f, now.sound.levels[k]), juce::jmax (-80.0f, was.levels[k]), kLevelTolerance, name);
     }
     check (silent <= 2, "nearly all of the random settings can be heard");
 }

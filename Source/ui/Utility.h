@@ -63,6 +63,44 @@ public:
     void paint (juce::Graphics&) override;
 };
 
+/** Has the key found from the voice: a few bars of a waveform that move, in purple, while it listens. */
+class KeyEar : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit KeyEar (StVoxProcessor&);
+    void tick (double dt);
+    void paint (juce::Graphics&) override;
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    StVoxProcessor& proc;
+    double phase = 0.0;
+    bool busy = false;
+};
+
+/** How far the search for the key is, as a field that fills. In the utility bar it lies over the scale while it listens, and for
+    a moment afterwards if no key was clear. In the popover it stays, and offers to begin. */
+class KeyProgress : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    KeyProgress (StVoxProcessor&, bool always);
+    std::function<void()> onShowAnswers;             // a click on "No clear key"
+    void tick (double dt);
+    void paint (juce::Graphics&) override;
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    StVoxProcessor& proc;
+    const bool always;
+    KeyFinder::Outcome outcome = KeyFinder::Outcome::none;
+    double message = 0.0;                            // seconds left of "No clear key"
+    int last = -1;
+};
+
 /** The reference pitch, as plain text. */
 class ReferencePitch : public st::NumberBox
 {
@@ -98,6 +136,8 @@ private:
     SlideSwitch mode, monitoring;
     ReferencePitch reference;
     KeyPill root, scale;
+    KeyEar ear;
+    KeyProgress progress;
     st::IconButton keys { st::icons::Icon::pencil, "Edit the notes of the scale" };
     TogglePill limiterOn;
     std::array<std::unique_ptr<LockButton>, 6> locks;
@@ -136,23 +176,29 @@ private:
     void timerCallback() override;
 };
 
-/** The notes of the scale on an octave of keys. */
+/** The notes of the scale on an octave of keys, and below them the keys the voice was heard in: a click takes one. */
 class ScalePopover : public st::Popover, private juce::Timer
 {
 public:
-    static constexpr int panelWidth = 300, panelHeight = 168;
+    static constexpr int panelWidth = 300, panelHeight = 210;
     explicit ScalePopover (StVoxProcessor&);
 
 private:
     StVoxProcessor& proc;
-    int hover = -1, lastMask = -1;
-    juce::Rectangle<float> keys;
+    int hover = -1, lastMask = -1, hoverAnswer = -1;
+    KeyFinder::Answers answers;
+    KeyEar ear;
+    KeyProgress progress;
+    juce::Rectangle<float> keys, foot;
+    bool showsAnswers() const;
+    juce::Rectangle<float> answer (int) const;
+    int answerAt (juce::Point<float>) const;
     juce::Rectangle<float> key (int pitchClass) const;
     int keyAt (juce::Point<float>) const;
     void layoutContent (juce::Rectangle<int>) override;
     void paintContent (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { hover = hoverAnswer = -1; repaint(); }
     void mouseDown (const juce::MouseEvent&) override;
     void timerCallback() override;
 };

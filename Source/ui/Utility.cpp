@@ -250,6 +250,115 @@ void KeyPill::paint (juce::Graphics& g)
     g.drawFittedText (param.getCurrentValueAsText(), r.withTrimmedLeft (10.3f).withTrimmedRight (19.5f).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
 }
 
+KeyEar::KeyEar (StVoxProcessor& p) : proc (p)
+{
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    setTooltip ("Detect the key: play or sing, and ST Vox sets the key and scale once it is clear, after 8 to 25 seconds of singing. Click again to decide with what it has heard so far.");
+}
+
+void KeyEar::tick (double dt)
+{
+    const bool now = proc.getKeyFinder().isListening();
+    if (now) phase += dt;
+    if (now || now != busy) repaint();
+    busy = now;
+}
+
+void KeyEar::paint (juce::Graphics& g)
+{
+    const auto& t = st::Theme::get();
+    const auto c = getLocalBounds().toFloat().getCentre();
+    g.setColour (busy ? style::liveColour() : isMouseOver() ? t.text : t.textDim);
+    static constexpr float bars[] = { 4.0f, 9.0f, 13.0f, 7.0f, 4.0f };
+    for (int i = 0; i < 5; ++i)
+    {
+        const float h = busy ? 3.0f + (bars[i] - 1.0f) * (0.5f + 0.5f * (float) std::sin (phase * 9.0 + i * 1.9)) : bars[i];
+        g.fillRoundedRectangle (juce::Rectangle<float> (1.5f, h).withCentre ({ c.x + 3.1f * (float) (i - 2), c.y }), 0.75f);
+    }
+}
+
+void KeyEar::mouseUp (const juce::MouseEvent& e)
+{
+    if (! getLocalBounds().contains (e.getPosition())) return;
+    if (proc.getKeyFinder().isListening()) proc.finishKeyDetection(); else proc.startKeyDetection();
+    repaint();
+}
+
+KeyProgress::KeyProgress (StVoxProcessor& p, bool a) : proc (p), always (a)
+{
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    outcome = p.getKeyOutcome();
+    if (! always) setVisible (false);
+}
+
+void KeyProgress::tick (double dt)
+{
+    const auto& finder = proc.getKeyFinder();
+    const bool busy = finder.isListening();
+    if (const auto now = proc.getKeyOutcome(); now != outcome)
+    {
+        outcome = now;
+        message = now == KeyFinder::Outcome::unclear ? 5.0 : 0.0;
+    }
+    message = juce::jmax (0.0, message - dt);
+    const int state = busy ? 10 + juce::roundToInt (finder.progress() * 100.0f) : message > 0.0 ? 1 : 0;
+    if (state != last)
+    {
+        last = state;
+        setTooltip (busy ? "Listening to the voice. Click to decide with what it has heard so far."
+                         : state == 1 ? "Too few different notes, or not all of one scale: the key stays as it was. Click to see the likeliest ones."
+                                      : "Play or sing: ST Vox sets the key and scale once it is clear, after 8 to 25 seconds of singing");
+        if (! always) setVisible (state != 0);
+        repaint();
+    }
+}
+
+void KeyProgress::paint (juce::Graphics& g)
+{
+    const auto& t = st::Theme::get();
+    const auto& finder = proc.getKeyFinder();
+    const auto r = getLocalBounds().toFloat();
+    const bool busy = finder.isListening(), over = isMouseOver();
+    const float round = r.getHeight() * 0.5f;
+    g.setColour (juce::Colour (0xff0a090c).interpolatedWith (t.bg1, always ? 0.0f : 0.15f).withAlpha (always ? 0.5f : 1.0f));
+    g.fillRoundedRectangle (r, round);
+    if (busy)
+    {
+        const juce::Graphics::ScopedSaveState state (g);
+        juce::Path clip;
+        clip.addRoundedRectangle (r, round);
+        g.reduceClipRegion (clip);
+        const auto done = r.withWidth (r.getWidth() * finder.progress());
+        g.setColour (style::liveColour().withAlpha (0.22f));
+        g.fillRect (done);
+        g.setColour (style::liveColour());
+        g.fillRect (done.withTop (r.getBottom() - 1.7f));
+    }
+    g.setColour (juce::Colours::white.withAlpha (over ? 0.24f : 0.13f));
+    g.drawRoundedRectangle (r.reduced (0.35f), round - 0.35f, 0.7f);
+
+    const auto inside = r.reduced (10.3f, 0.0f);
+    g.setFont (st::fonts::semibold (always ? 12.5f : 12.0f));
+    g.setColour (t.text);
+    if (! busy)
+    {
+        g.drawText (always ? "Detect the key from the voice" : "No clear key", inside, always ? juce::Justification::centred : juce::Justification::centredLeft, false);
+        return;
+    }
+    g.drawText ("Listening " + juce::String (juce::roundToInt (finder.progress() * 100.0f)) + "%", inside, juce::Justification::centredLeft, false);
+    if (! always) return;
+    g.setColour (t.textDim);                     // what it looks like so far
+    g.drawText (finder.getAnswers()[0].text(), inside, juce::Justification::centredRight, false);
+}
+
+void KeyProgress::mouseUp (const juce::MouseEvent& e)
+{
+    if (! getLocalBounds().contains (e.getPosition())) return;
+    if (proc.getKeyFinder().isListening()) proc.finishKeyDetection();
+    else if (always) proc.startKeyDetection();
+    else { message = 0.0; if (onShowAnswers) onShowAnswers(); }
+}
+
 void ReferencePitch::paint (juce::Graphics& g)
 {
     if (valueEntry.isOpen()) return;
@@ -280,6 +389,7 @@ UtilityBar::UtilityBar (StVoxProcessor& p)
       mode (p, ids::inputMode, "Stereo", "Mono", 1, "Mono: one voice (both inputs are summed). Stereo: for doubles, groups and finished stems; a stereo voice is tuned as one and keeps its image."),
       monitoring (p, ids::monitoring, "Mixing", "Tracking", 1, "Tracking: lowest latency, to sing through it. Mixing: best quality with latency compensation (Shape's Dynamics and harmony formants need it)."),
       reference (p.param (ids::refPitch), &p.undoManager), root (p.param (ids::root), &p.undoManager), scale (p.param (ids::scale), &p.undoManager),
+      ear (p), progress (p, false),
       limiterOn (p, ids::limiterOn, {}, "Limiter: the last step, peaks never pass its ceiling")
 {
     reference.setTooltip ("Reference pitch: the tuning of the A above middle C");
@@ -287,10 +397,13 @@ UtilityBar::UtilityBar (StVoxProcessor& p)
     scale.setTooltip ("Scale of the song: Tune and the harmonies follow it");
     keys.setMinimal (true);
     keys.onClick = [this] { if (onEditScale) onEditScale(); };
+    progress.onShowAnswers = keys.onClick;
     for (juce::Component* c : { (juce::Component*) &tabs, (juce::Component*) input.get(), (juce::Component*) ceiling.get(), (juce::Component*) output.get(), (juce::Component*) &inMeter,
                                 (juce::Component*) &outMeter, (juce::Component*) &limitMeter, (juce::Component*) &mode, (juce::Component*) &monitoring, (juce::Component*) &reference,
                                 (juce::Component*) &root, (juce::Component*) &scale, (juce::Component*) &keys, (juce::Component*) &limiterOn })
         addAndMakeVisible (c);
+    addAndMakeVisible (ear);
+    addChildComponent (progress);
     static constexpr Lock order[] = { Lock::input, Lock::inputMode, Lock::monitoring, Lock::key, Lock::limiter, Lock::output };
     for (size_t i = 0; i < locks.size(); ++i)
     {
@@ -314,6 +427,8 @@ void UtilityBar::refreshLocks() { for (auto& l : locks) l->refresh(); }
 void UtilityBar::tick (double dt)
 {
     tabs.tick (dt);
+    ear.tick (dt);
+    progress.tick (dt);
     const auto a = proc.inputMeter.read(), b = proc.outputMeter.read();
     // the first reading holds the loudest peak since the last window was closed: not something to show as a held peak
     auto db = [this] (float v) { return started ? juce::Decibels::gainToDecibels (v, -100.0f) : -100.0f; };
@@ -394,7 +509,9 @@ void UtilityBar::resized()
     beside (keyForAll, 3);
     keys.setBounds (x + keyW - 19, top - 5, 24, 24);
     auto row = r.withY (31).withHeight (25);
+    ear.setBounds (x + keyW - 40, top - 4, 21, 22);
     scale.setBounds (row.withY (60));
+    progress.setBounds (scale.getBounds());
     root.setBounds (row.removeFromLeft (46));
     reference.setBounds (row.withTrimmedLeft (2).withWidth (row.getWidth() + 3));      // room for the text field
     x += keyW + gap; split (x); x += gap;
@@ -463,11 +580,39 @@ void StatusBar::paint (juce::Graphics& g)
 void StatusBar::resized() { bypass.setBounds (getLocalBounds().reduced (18, 0).removeFromLeft (76)); }
 
 //==============================================================================
-ScalePopover::ScalePopover (StVoxProcessor& p) : st::Popover ("Scale notes", "click to add or remove"), proc (p) { startTimerHz (10); }
+ScalePopover::ScalePopover (StVoxProcessor& p) : st::Popover ("Scale notes", "click to add or remove"), proc (p), ear (p), progress (p, true)
+{
+    addAndMakeVisible (progress);
+    addChildComponent (ear);
+    timerCallback();
+    startTimerHz (30);
+}
+
+bool ScalePopover::showsAnswers() const { return answers[0].isValid() && ! proc.getKeyFinder().isListening(); }
+
+juce::Rectangle<float> ScalePopover::answer (int i) const
+{
+    constexpr float gap = 6.0f, listen = 26.0f;
+    const float w = (foot.getWidth() - listen - gap * (float) KeyFinder::numAnswers) / (float) KeyFinder::numAnswers;
+    return foot.withWidth (w).translated ((float) i * (w + gap), 0.0f);
+}
+
+int ScalePopover::answerAt (juce::Point<float> p) const
+{
+    if (showsAnswers()) for (int i = 0; i < KeyFinder::numAnswers; ++i) if (answers[(size_t) i].isValid() && answer (i).contains (p)) return i;
+    return -1;
+}
 
 void ScalePopover::timerCallback()
 {
-    const int now = proc.getScaleMask() + 4096 * (int) proc.getScale();
+    answers = proc.getKeyFinder().getAnswers();
+    const bool offer = showsAnswers();
+    progress.setVisible (! offer);
+    ear.setVisible (offer);
+    progress.tick (1.0 / 30.0);
+    ear.tick (1.0 / 30.0);
+    int now = proc.getScaleMask() + 4096 * (int) proc.getScale() + 65536 * choice (proc, ids::root) + (offer ? 1 << 21 : 0);
+    if (offer) for (auto& k : answers) now = now * 31 + k.root + 16 * (int) k.scale;
     if (now != lastMask) { lastMask = now; repaint(); }
 }
 
@@ -487,7 +632,14 @@ int ScalePopover::keyAt (juce::Point<float> p) const
     return -1;
 }
 
-void ScalePopover::layoutContent (juce::Rectangle<int> r) { keys = r.toFloat().withTrimmedTop (6.0f); }
+void ScalePopover::layoutContent (juce::Rectangle<int> r)
+{
+    auto area = r.toFloat().withTrimmedTop (6.0f);
+    foot = area.removeFromBottom (26.0f);
+    keys = area.withTrimmedBottom (14.0f);
+    progress.setBounds (foot.toNearestInt());
+    ear.setBounds (foot.withLeft (foot.getRight() - 26.0f).toNearestInt());
+}
 
 void ScalePopover::paintContent (juce::Graphics& g)
 {
@@ -512,20 +664,40 @@ void ScalePopover::paintContent (juce::Graphics& g)
         g.drawText (getRootNames()[pc], r.withTop (r.getBottom() - 20.0f), juce::Justification::centred, false);
         if (hasRoot && pc == tonic) g.fillRoundedRectangle (juce::Rectangle<float> (9.0f, 1.6f).withCentre ({ r.getCentreX(), r.getBottom() - 23.0f }), 0.8f);   // the root
     }
+
+    if (! showsAnswers()) return;
+    // the likeliest keys; the one in use is lit
+    for (int i = 0; i < KeyFinder::numAnswers; ++i)
+    {
+        const auto& k = answers[(size_t) i];
+        if (! k.isValid()) continue;
+        const auto r = answer (i);
+        const bool used = k.root == tonic && k.scale == proc.getScale(), over = i == hoverAnswer;
+        const auto warm = style::controlColour();
+        g.setColour (used ? warm.interpolatedWith (juce::Colour (0xff17161a), 0.66f) : juce::Colour (0xff0a090c).withAlpha (0.5f));
+        g.fillRoundedRectangle (r, 13.0f);
+        g.setColour (used ? warm.withAlpha (0.7f) : juce::Colours::white.withAlpha (over ? 0.24f : 0.13f));
+        g.drawRoundedRectangle (r.reduced (0.35f), 12.65f, 0.7f);
+        g.setFont (st::fonts::semibold (12.0f));
+        g.setColour (used || over ? t.text : t.textDim);
+        g.drawFittedText (k.text(), r.reduced (6.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.75f);
+    }
 }
 
 void ScalePopover::mouseMove (const juce::MouseEvent& e)
 {
-    const int now = keyAt (e.position);
-    if (now == hover) return;
+    const int now = keyAt (e.position), nowAnswer = answerAt (e.position);
+    if (now == hover && nowAnswer == hoverAnswer) return;
     hover = now;
-    setMouseCursor (now < 0 ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
+    hoverAnswer = nowAnswer;
+    setMouseCursor (now < 0 && nowAnswer < 0 ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
     repaint();
 }
 
 void ScalePopover::mouseDown (const juce::MouseEvent& e)
 {
     if (const int pc = keyAt (e.position); pc >= 0) { toggleScaleNote (proc, pc); repaint(); }
+    if (const int i = answerAt (e.position); i >= 0) { proc.applyKey (answers[(size_t) i]); repaint(); }
 }
 
 } // namespace stvox

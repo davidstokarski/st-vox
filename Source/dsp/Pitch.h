@@ -61,8 +61,11 @@ struct Mark
     float left = 0.0f, right = 0.0f;   // distance to the neighbouring marks
     bool voiced = false;
     float note = 0.0f;        // pitch as a (fractional) MIDI note
-    float centre = 0.0f;      // the same without vibrato (filled in by the harmonies)
+    float vibrato = 0.0f;     // how surely the pitch is swinging around its note, 0..1
     int target = 0;           // the scale note it belongs to
+    // filled in by the harmonies:
+    float sway = 0.0f;        // vibrato and drift alone: what the pitch does around its note, without the way to another one
+    float settled = 0.0f;     // 1 on a note, 0 on the way to another
 };
 
 class MarkTrack
@@ -87,6 +90,12 @@ private:
 };
 
 //==============================================================================
+/** Finds the pitch of a voice and marks its pulses.
+
+    Every few milliseconds the newest stretch of the voice is compared with itself at every possible period. The best few
+    periods stay in the running as candidates, together with "no voice"; what counts is the cheapest path through all of
+    them (Viterbi), so a single doubtful moment - a creak, a breath, a consonant - neither moves the pitch by an octave nor
+    interrupts the voice. Marks are placed as late as the output allows: until then a better path can still change its mind. */
 class PitchTracker
 {
 public:
@@ -94,8 +103,9 @@ public:
 
     void prepare (double sampleRate);
     void reset() noexcept;
-    /** Low latency: a shorter window (the lowest note rises from 65 to 75 Hz) and marks placed as early as possible. */
-    void setLowLatency (bool) noexcept;
+    /** latency: how many samples after its input the output is made. Low latency: a shorter window (the lowest note rises
+        from 65 to 75 Hz) and marks placed as early as possible. */
+    void setLatency (int samples, bool low) noexcept;
     void setReference (float hz) noexcept { reference = hz; }
 
     /** Analyses n new samples (n <= 64) and appends the marks they complete to the track. */
@@ -104,17 +114,31 @@ public:
     const Frame& latest() const noexcept { return frames[(size_t) ((frameCount - 1) & (kFrames - 1))]; }
     /** The tracker's estimate around a time (interpolated between frames of the same note). */
     Frame at (double time) const noexcept;
+    /** What is already known beyond a time: calls each (const Frame&) for the later frames, oldest first. */
+    template <typename Fn>
+    void beyond (double time, Fn&& each) const noexcept
+    {
+        int64_t i = frameCount;
+        while (i > std::max<int64_t> (0, frameCount - 16) && frames[(size_t) ((i - 1) & (kFrames - 1))].time > time) --i;
+        for (; i < frameCount; ++i) each (frames[(size_t) (i & (kFrames - 1))]);
+    }
+    float noteOf (float period) const noexcept { return 69.0f + 12.0f * std::log2 ((float) fs / period / reference); }
 
 private:
-    static constexpr int kFrames = 128;
+    static constexpr int kFrames = 128, kCandidates = 8, kPath = 16;
+    /** A period the voice may have in one frame; the first one of every frame is "no voice" (period 0). */
+    struct Candidate { double time = 0.0; float period = 0.0f, clarity = 0.0f, total = 0.0f; int from = 0; bool refined = false; };
+    struct Column { std::array<Candidate, kCandidates> options {}; int count = 1, chosen = -1; };
+
     void analyse() noexcept;
-    void correlateAll (int total, int from) noexcept;
-    template <int Quads> void correlateLags (int total, int lag) noexcept;
+    void correlateAll() noexcept;
+    void refine (Candidate&) const noexcept;
     void placeMarks (MarkTrack&) noexcept;
     float correlate (int64_t a, int64_t b, int half, int step) const noexcept;
 
     double fs = 48000.0;
     bool lowLatency = false;
+    int latency = 0;
     float reference = 440.0f;
     st::dsp::Biquad lowPass1, lowPass2, highPass;
     st::dsp::OnePole tilt;
@@ -122,9 +146,14 @@ private:
     SampleRing dark;               // the same with the fundamental brought forward: the pitch is read from it
     int decimation = 4, hop = 128, sinceHop = 0;
     int minLag = 10, maxLag = 190, window = 240;   // decimated samples
-    std::vector<float> work, turned, prefix, nsdf;
+    std::vector<float> work, nsdf;
+    std::vector<double> prefix;
     std::array<Frame, kFrames> frames {};
+    std::array<Column, kPath> path {};
     int64_t frameCount = 0;
+    float loudest = -100.0f;       // dB, falling slowly: what lies far below it is not the singer
+    float habit = 0.0f;            // the period around which the voice has been singing (0 = not known yet)
+    float anchor = 0.0f;           // how strong the voice was when the marks' place in the waveform was chosen
     double grid = 240.0;           // unvoiced mark spacing
 };
 

@@ -1,6 +1,5 @@
 #pragma once
-#include "Pitch.h"
-#include "../Scales.h"
+#include "KeyFinder.h"
 
 namespace stvox
 {
@@ -41,6 +40,9 @@ public:
     /** Marks of the output signal, in samples of the output (add any later latency to place them in a later signal). */
     const MarkTrack& outputMarks() const noexcept { return outMarks; }
 
+    /** Listens to the singer when asked to. */
+    KeyFinder keyFinder;
+
     // for the display (audio thread values, read anywhere)
     std::atomic<float> meterNote { 0.0f };         // the sung pitch as a MIDI note; 0 = none
     std::atomic<float> meterOut { 0.0f };          // after correction
@@ -64,9 +66,10 @@ private:
     bool wasActive = false;
 
     // retune state
+    NoteChooser chooser;
     int note = -1;
     float correction = 0.0f, slowError = 0.0f;
-    double noteAge = 0.0, lastTime = 0.0;
+    double noteAge = 0.0, lastTime = 0.0, pause = 1.0;     // pause: seconds without voice
     bool sounding = false;
     int historyCount = 0, historyPeriod = 192;
     float lastFormant = 0.0f, cachedFormantRatio = 1.0f;

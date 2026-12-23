@@ -2,7 +2,7 @@
 # every routing, processor stress, state, presets, sessions of the released version and editor snapshots.
 #   StVoxPluginTests [--state-compat [parts]] [--snapshot <dir>] [--render <in.wav> <out.wav> [param=value ...]] [--voice <out.wav>] [--paint-profile]
 juce_add_console_app(StVoxPluginTests PRODUCT_NAME "StVoxPluginTests")
-target_sources(StVoxPluginTests PRIVATE PluginTests.cpp Snapshots.cpp StateCompat.cpp)
+target_sources(StVoxPluginTests PRIVATE PluginTests.cpp PitchBench.cpp Snapshots.cpp StateCompat.cpp)
 target_compile_features(StVoxPluginTests PRIVATE cxx_std_20)
 target_link_libraries(StVoxPluginTests PRIVATE STVOX)
 target_include_directories(StVoxPluginTests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../Source")

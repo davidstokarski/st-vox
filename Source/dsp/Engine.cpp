@@ -168,7 +168,7 @@ void Engine::process (float* left, float* right, int n, const EngineSettings& s)
         for (; i < n; ++i) left[i] = 0.5f * (left[i] + right[i]);
     }
 
-    const bool needsPitch = harmonizer.isActive (s.harmonies) || s.doubler.on || doubler.isSounding() || watchPitch.load (std::memory_order_relaxed);
+    const bool needsPitch = harmonizer.isActive (s.harmonies) || s.doubler.on || doubler.isSounding() || watchPitch.load (std::memory_order_relaxed) || tune.keyFinder.needsPitch();
     tune.process (x, nc, n, s.tune, needsPitch);
     if (preAnalyzer != nullptr) preAnalyzer->push (x, nc, n);
     runModules (x, nc, n, s);

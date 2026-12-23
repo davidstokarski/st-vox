@@ -3,6 +3,9 @@
 namespace stvox
 {
 
+//==============================================================================
+// Tune
+//==============================================================================
 void Tune::prepare (double sampleRate, int maxLatency)
 {
     fs = sampleRate;
@@ -23,9 +26,12 @@ void Tune::reset() noexcept
     outMarks.reset();
     voice.reset();
     passed = 0;
+    chooser.reset();
+    keyFinder.restart();
     note = -1;
     correction = slowError = 0.0f;
     noteAge = lastTime = 0.0;
+    pause = 1.0;
     sounding = false;
     mix.setCurrentAndTarget (mix.getTarget());
     wasActive = mix.getTarget() > 0.0f;
@@ -35,7 +41,7 @@ void Tune::reset() noexcept
 void Tune::setLatency (int samples, bool lowLatency) noexcept
 {
     latency = samples;
-    tracker.setLowLatency (lowLatency);
+    tracker.setLatency (samples, lowLatency);
 }
 
 float Tune::correct (const Mark& m, double time, const Params& p) noexcept
@@ -46,6 +52,8 @@ float Tune::correct (const Mark& m, double time, const Params& p) noexcept
     if (! m.voiced)
     {
         sounding = false;
+        chooser.rest (dt);
+        pause += dt;
         Mark u;
         u.time = time + latency;
         u.period = m.period > 0.0f ? m.period : (float) (fs * 0.005);
@@ -53,20 +61,18 @@ float Tune::correct (const Mark& m, double time, const Params& p) noexcept
         return 1.0f;
     }
 
-    // which scale note is meant? A note is only left for another one that is clearly nearer.
-    const int nearest = nearestScaleNote (m.note, p.mask);
-    if (! sounding || note < 0 || ! contains (p.mask, note)
-        || std::abs (m.note - (float) nearest) < std::abs (m.note - (float) note) - 0.12f)
-    {
-        if (nearest != note || ! sounding) noteAge = 0.0;
-        note = nearest;
-    }
+    const int meant = chooser.choose (m, dt, p.mask, &tracker, fs);
+    if (meant != note || ! sounding) noteAge = 0.0;
+    note = meant;
     const float error = (float) note - m.note;                      // semitones
     if (! sounding)
     {
+        // after a consonant the correction goes on where it was, after a rest it starts anew
         sounding = true;
-        correction = 0.0f;
+        correction *= (float) std::exp (-pause / 0.06);
+        correction = error > 0.0f ? juce::jlimit (0.0f, error, correction) : juce::jlimit (error, 0.0f, correction);
         slowError = error;
+        pause = 0.0;
     }
     noteAge += dt;
 
@@ -99,6 +105,7 @@ float Tune::correct (const Mark& m, double time, const Params& p) noexcept
     out.voiced = true;
     out.note = m.note + correction + shift;
     out.target = target;
+    out.vibrato = chooser.getVibrato();
     outMarks.add (out);
 
     meterNote = m.note;
@@ -131,6 +138,7 @@ void Tune::process (float* const* x, int nc, int n, const Params& p, bool tracki
     {
         tracker.setReference (p.reference);
         tracker.process (midPtr, n, marks);
+        keyFinder.follow (marks, fs);
     }
 
     if (active && ! wasActive) { voice.reset(); sounding = false; passed = marks.size(); }
@@ -194,14 +202,14 @@ void Tune::process (float* const* x, int nc, int n, const Params& p, bool tracki
             m.time += latency;
             if (m.voiced)
             {
-                const int nearest = nearestScaleNote (m.note, p.mask);
-                if (! sounding || note < 0 || ! contains (p.mask, note) || std::abs (m.note - (float) nearest) < std::abs (m.note - (float) note) - 0.12f)
-                    note = nearest;
+                note = chooser.choose (marks[passed], m.period / fs, p.mask, &tracker, fs);
                 m.target = note;
+                m.vibrato = chooser.getVibrato();
                 meterNote = m.note;
                 meterOut = m.note;
                 meterTarget = note;
             }
+            else chooser.rest (m.period / fs);
             sounding = m.voiced;
             outMarks.add (m);
         }

@@ -60,6 +60,18 @@ public:
     /** Moves a finished analysis into the session state (a timer does this). */
     void storeShapeAnalysis();
 
+    /** Listens to the singer and sets the key and scale once it is clear (KeyFinder). Without a clear answer nothing changes; the
+        likeliest keys can be picked by hand. Works with the window closed. */
+    void startKeyDetection();
+    /** Answers with what has been heard so far. */
+    void finishKeyDetection()                         { engine.tune.keyFinder.finish(); }
+    const stvox::KeyFinder& getKeyFinder() const noexcept { return engine.tune.keyFinder; }
+    /** How the last detection ended. */
+    stvox::KeyFinder::Outcome getKeyOutcome() const noexcept { return keyOutcome; }
+    void applyKey (const stvox::KeyFinder::Key&);
+    /** Takes over the answer of a finished detection (a timer does this). */
+    void storeDetectedKey();
+
     /** Voicings: sets the intervals, octaves and switches of the harmony pairs from a chord voicing. */
     void applyVoicing (int index);
 
@@ -99,6 +111,7 @@ private:
     bool settingsValid = false;
     std::atomic<bool> prepared { false };
     bool wasPlaying = false;
+    stvox::KeyFinder::Outcome keyOutcome = stvox::KeyFinder::Outcome::none;
     std::atomic<double> bpm { 120.0 };
 
     stvox::Engine::Routing wantedRouting() const noexcept;
@@ -107,7 +120,7 @@ private:
     void restoreShapeProfile();
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
     void handleAsyncUpdate() override { applyPendingChanges(); }
-    void timerCallback() override { storeShapeAnalysis(); }
+    void timerCallback() override { storeShapeAnalysis(); storeDetectedKey(); }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StVoxProcessor)
 };

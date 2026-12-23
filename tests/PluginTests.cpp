@@ -4,10 +4,14 @@
 //   --state-compat [parts]                       sessions of the released version (StateCompat.cpp; also in the normal run)
 //   --render <in.wav> <out.wav> [id=value ...]   renders a file (latency compensated)
 //   --voice <out.wav>                            writes the synthetic singer the tests use
+//   --bench [scenarios] [--all]                  how well difficult voices are followed and transposed, in numbers (PitchBench.cpp)
+//   --sing <scenario> <note> <in.wav> [<shift> <ideal.wav> <shifted.wav>]   one of them as recordings
+//   --marks <in.wav> <out.csv> [tracking]        the pitch marks of a recording
 //   --paint-profile                              where a frame of the window goes: drawing operations, the whole window, each component
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Voice.h"
+#include "PitchBench.h"
 #include <st_shell/testing/st_test_app.h>
 #include <map>
 #include <st_shell/testing/st_gestures.h>
@@ -469,6 +473,151 @@ static void testOctaves()
             std::cout << (monitoring ? "  mixing   " : "  tracking ") << juce::StringArray { "ah", "ee", "oh" }[vowel] << ": " << wrong << " of " << frames << " wrong " << bad.joinIntoString (", ") << "\n";
             check (bad.isEmpty(), "notes read in the wrong octave: " + bad.joinIntoString (", "));
         }
+}
+
+static void testSinger()
+{
+    std::cout << "A singer who is hard to follow: legato, vibrato, creak, noise, runs\n";
+    // at most: percent of the time without or on a wrong pitch, percent of marks that miss a pulse, percent of the time on another note than the one meant
+    struct Limit { const char* name; double pitch, slips, off, pitchTracking, slipsTracking, offTracking; };
+    static constexpr Limit limits[] { { "legato",  1.0, 0.1, 9.0,   2.0, 0.2, 12.0 }, { "vibrato", 0.5, 0.1, 5.0,   1.5, 0.2, 7.0 }, { "sloppy", 1.0, 0.1, 20.0,  1.5, 0.2, 24.0 },
+                                      { "creak",   1.5, 0.2, 9.0,   2.5, 0.4, 12.0 }, { "breathy", 1.0, 0.1, 9.0,   2.0, 0.2, 12.0 }, { "rough",  1.0, 0.1, 6.0,   2.0, 0.3, 10.0 },
+                                      { "room",    1.8, 0.1, 10.0,  3.5, 0.4, 14.0 }, { "runs",    4.0, 0.1, 17.0, 10.0, 0.3, 38.0 }, { "words",  1.0, 0.3, 5.0,   2.5, 0.3, 11.0 },
+                                      { "trill",   2.0, 0.1, 15.0,  5.0, 0.3, 25.0 } };
+    juce::StringArray names;
+    for (auto& l : limits) names.add (l.name);
+    for (bool mixing : { true, false })
+    {
+        const auto scores = pitchbench::averages (mixing, names);
+        for (auto& l : limits)
+        {
+            const auto& s = scores.at (l.name);
+            const double pitch = s.missed + s.wrong;
+            const auto what = juce::String (l.name) + (mixing ? " mixing" : " tracking");
+            std::cout << "  " << what.paddedRight (' ', 18) << "pitch wrong " << juce::String (pitch, 2) << " %, pulses missed " << juce::String (s.slips, 2) << " %, on another note " << juce::String (s.off, 1) << " %\n";
+            check (pitch < (mixing ? l.pitch : l.pitchTracking), what + ": the pitch is wrong " + juce::String (pitch, 2) + " % of the time");
+            check (s.slips < (mixing ? l.slips : l.slipsTracking), what + ": " + juce::String (s.slips, 2) + " % of the marks miss a pulse");
+            check (s.off < (mixing ? l.off : l.offTracking), what + ": tuned to another note " + juce::String (s.off, 1) + " % of the time");
+        }
+        for (double sr : { 44100.0, 48000.0, 96000.0 })
+        {
+            const double weak = pitchbench::weakestStart (sr, mixing);
+            check (weak < 1.0, "notes start " + juce::String (weak, 1) + " dB too quiet at " + juce::String (sr));
+        }
+        for (double base : { 43.0, 55.0, 67.0, 76.0 })
+            for (auto& s : Singer::scenarios (base))
+                if (s.name == "legato" || s.name == "scoops" || s.name == "runs")
+                {
+                    const double away = pitchbench::awayFromKey (s, 48000.0, mixing);
+                    check (away < (s.name == "runs" ? 8.0 : 2.0), "a voice on a held key leaves it " + juce::String (away, 1) + " % of the time while the lead sings " + s.name);
+                }
+    }
+}
+
+static void testKey()
+{
+    std::cout << "The key found from the voice\n";
+    for (bool mixing : { true, false })
+    {
+        const auto s = pitchbench::keysFound (mixing, 3, 7);
+        std::cout << "  " << (mixing ? "mixing:   " : "tracking: ") << s.songs << " songs, answered " << s.answered << " after " << juce::String (s.seconds, 1) << " s, right notes "
+                  << s.sameNotes << ", right name " << s.exact << "; without a key " << s.keyless << ", answered " << s.keylessAnswered << "\n";
+        check (s.answered >= s.songs * 9 / 10, "a clear key is not found");
+        check (s.sameNotes >= s.answered * 9 / 10, "the wrong key is found");
+        check (s.exact >= s.answered * 6 / 10, "the relative key is found too often");
+        check (s.keylessAnswered <= 1, "a key is found where there is none");
+    }
+
+    const auto play = [] (StVoxProcessor& p, const juce::AudioBuffer<float>& song, juce::AudioBuffer<float>* out = nullptr)
+    {
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> b (2, 512);
+        for (int at = 0; at + 512 <= song.getNumSamples(); at += 512)
+        {
+            for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, song, c % song.getNumChannels(), at, 512);
+            p.processBlock (b, midi);
+            if (out != nullptr) for (int c = 0; c < 2; ++c) out->copyFrom (c, at, b, c, 0, 512);
+        }
+        p.storeDetectedKey();                            // a timer does this in the plug-in
+    };
+    const auto is = [] (StVoxProcessor& p, int root, Scale scale) { return juce::roundToInt (p.apvts.getRawParameterValue (ids::root)->load()) == root && p.getScale() == scale; };
+
+    // D major, 30 cents flat, into a plug-in set to something else
+    const auto song = TestVoice::phrase (48000.0, { 62, 64, 66, 69, 67, 66, 64, 62, 0, 66, 67, 69, 71, 69, 67, 66, 64, 0, 62, 61, 62, 66, 64, 62, 62, 0 }, 0.45, -30.0, 30.0, true);
+    juce::AudioBuffer<float> twice (1, 3 * song.getNumSamples());
+    for (int i = 0; i < 3; ++i) twice.copyFrom (0, i * song.getNumSamples(), song, 0, 0, song.getNumSamples());
+    for (bool tracking : { false, true })
+    {
+        auto p = makeProcessor (48000.0);
+        auto still = makeProcessor (48000.0);
+        for (auto* q : { p.get(), still.get() })
+        {
+            setParam (*q, ids::root, 9.0f); setParam (*q, ids::scale, 2.0f); setParam (*q, ids::tuneOn, 1.0f);
+            setParam (*q, ids::monitoring, tracking ? 0.0f : 1.0f);
+            q->applyPendingChanges();
+            q->apvts.copyState();                        // parameters reach the undo history on a timer: do it now
+            q->undoManager.clearUndoHistory();
+        }
+        const auto before = p->getLatencySamples();
+        juce::AudioBuffer<float> a (2, twice.getNumSamples()), b (2, twice.getNumSamples());
+        a.clear(); b.clear();
+        p->startKeyDetection();
+        check (p->getKeyFinder().isListening(), "it does not listen");
+        play (*p, twice, &a);
+        play (*still, twice, &b);
+        const auto key = p->getKeyFinder().getAnswers()[0];
+        check (p->getKeyOutcome() == KeyFinder::Outcome::found && ! p->getKeyFinder().isListening(), "D major is not found");
+        check (is (*p, 2, Scale::major), "D major is not set, but " + key.text());
+        check (p->getLatencySamples() == before, "listening changes the latency");
+        double most = 0.0;
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) most = juce::jmax (most, (double) std::abs (a.getSample (c, i) - b.getSample (c, i)));
+        check (most == 0.0, "listening changes the sound");
+
+        p->apvts.copyState();
+        check (p->undoManager.getUndoDescription() == "Key: D Major", "the undo step is called \"" + p->undoManager.getUndoDescription() + "\"");
+        p->undoManager.undo();
+        check (is (*p, 9, Scale::naturalMinor), "one undo does not bring back the key");
+        p->undoManager.redo();
+        check (is (*p, 2, Scale::major), "redo does not set the key again");
+
+        // another of the answers by hand
+        const auto other = p->getKeyFinder().getAnswers()[1];
+        p->applyKey (other);
+        check (other.isValid() && is (*p, other.root, other.scale), "the second answer can't be chosen");
+    }
+
+    // nothing changes without a clear answer: one held note, a word too little, no audio at all, a wish to stop early
+    const auto hum = TestVoice::phrase (48000.0, std::vector<double> (28, 62.0), 1.0, 0.0, 20.0);
+    juce::AudioBuffer<float> word (1, 48000), nothing (1, 48000 * 30);
+    word.copyFrom (0, 0, song, 0, 0, 48000);
+    nothing.clear();
+    for (const juce::AudioBuffer<float>* what : std::initializer_list<const juce::AudioBuffer<float>*> { &hum, &word, &nothing, nullptr })
+    {
+        auto p = makeProcessor (48000.0);
+        setParam (*p, ids::root, 9.0f); setParam (*p, ids::scale, 2.0f);
+        p->applyPendingChanges();
+        p->startKeyDetection();
+        if (what != nullptr) play (*p, *what);
+        p->finishKeyDetection();
+        p->storeDetectedKey();
+        check (p->getKeyOutcome() == KeyFinder::Outcome::unclear && ! p->getKeyFinder().isListening(), "too little singing gives a key");
+        check (is (*p, 9, Scale::naturalMinor), "an unclear key is set");
+    }
+
+    // stopped by hand once enough has been heard, with the host already silent; and it can begin again
+    auto p = makeProcessor (48000.0);
+    for (int round = 0; round < 2; ++round)
+    {
+        setParam (*p, ids::root, 9.0f); setParam (*p, ids::scale, 2.0f);
+        p->startKeyDetection();
+        juce::AudioBuffer<float> part (1, 48000 * 7);
+        part.copyFrom (0, 0, song, 0, 0, part.getNumSamples());
+        play (*p, part);
+        check (p->getKeyFinder().isListening(), "it stops listening too early");
+        p->finishKeyDetection();
+        p->storeDetectedKey();
+        check (is (*p, 2, Scale::major), "stopped by hand, D major is not set");
+    }
 }
 
 static void testGate()
@@ -1465,8 +1614,29 @@ static void testPopovers()
         shows (scale, "scale notes");
         const int before = w.p->getScaleMask();
         const auto keys = scale->getContentBounds();
-        st::testing::click (*scale, { (float) keys.getX() + (float) keys.getWidth() / 14.0f, (float) keys.getBottom() - 12.0f });
+        st::testing::click (*scale, { (float) keys.getX() + (float) keys.getWidth() / 14.0f, (float) keys.getBottom() - 52.0f });
         check (w.p->getScaleMask() == (before ^ 1) && w.p->getScale() == Scale::custom, "a click on C does not take it out of the scale");
+
+        // the button listens, a second click answers, and the likeliest keys can be clicked
+        auto* ear = findChild<KeyEar> (e.getUtility());
+        check (ear != nullptr, "no button to detect the key");
+        if (ear != nullptr)
+        {
+            st::testing::click (*ear, ear->getLocalBounds().toFloat().getCentre());
+            check (w.p->getKeyFinder().isListening(), "the button does not listen");
+            w.play (7.0);
+            w.paint();
+            auto* progress = findChild<KeyProgress> (e.getUtility());
+            check (progress != nullptr && progress->isVisible(), "no progress while it listens");
+            st::testing::click (*ear, ear->getLocalBounds().toFloat().getCentre());
+            w.p->storeDetectedKey();
+            settle (0.2);
+            shows (scale, "scale notes");
+            check (! w.p->getKeyFinder().isListening(), "the button does not stop it");
+            const auto second = w.p->getKeyFinder().getAnswers()[1];
+            st::testing::click (*scale, { (float) keys.getX() + 0.47f * (float) keys.getWidth(), (float) keys.getBottom() - 12.0f });
+            check (second.isValid() && w.p->getScale() == second.scale && w.p->getScaleMask() == second.mask(), "a click on a key found does not choose it");
+        }
     }
     clickElsewhere();
 
@@ -1888,6 +2058,9 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui;
     if (args.contains ("--state-compat")) { args.removeString ("--state-compat"); return runStateCompat (args) == 0 ? 0 : 1; }
     if (args.contains ("--render")) { renderFile (args); return 0; }
+    if (args.contains ("--bench")) { args.removeString ("--bench"); return pitchbench::run (args); }
+    if (args.contains ("--sing")) { args.removeString ("--sing"); return pitchbench::writeScenario (args); }
+    if (args.contains ("--marks")) { args.removeString ("--marks"); return pitchbench::writeMarks (args); }
     if (args.contains ("--paint-profile"))
     {
         juce::PropertySet stars;
@@ -1928,6 +2101,8 @@ int main (int argc, char** argv)
     if (wanted ("tracking")) testTracking();
     if (wanted ("octaves")) testOctaves();
     if (wanted ("harmonies")) testHarmonies();
+    if (wanted ("singer")) testSinger();
+    if (wanted ("key")) testKey();
     if (wanted ("gate")) testGate();
     if (wanted ("shape")) testShape();
     if (wanted ("deesser")) testDeEsser();

@@ -43,6 +43,9 @@ its hash is checked first.
 Two instances, VST3 and both AUs all give the same bits. The harmonies' and effects' random movement goes on from block to block
 and isn't reset, so the capture and the test do the same steps before they play (`makeReady()`).
 
+- Sessions with Tune, harmonies or the doubler on (`followsPitch()` in `StateCompat.cpp`): the pitch engine was rewritten after 0.1.1, so
+  their samples differ on purpose. Latency and values are compared as everywhere, of the sound only the loudness: the whole within 1 dB,
+  90 % of the 50 ms levels within 2.5 dB (4.5 dB with MIDI, whose voices can be far from the lead). Everything below is about the rest.
 - Optimised arm64 Mac builds (the references' own arithmetic): loaded values and every sample must be identical.
   Values that went through a second save or preset may be off by 2e-7, because the released version's are too. There the test
   compares the numbers both write to the session file, exactly.

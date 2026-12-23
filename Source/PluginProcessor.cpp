@@ -178,6 +178,33 @@ void StVoxProcessor::storeShapeAnalysis()
     uiState.setProperty (kProfile, values.joinIntoString (" "), nullptr);
 }
 
+void StVoxProcessor::startKeyDetection()
+{
+    keyOutcome = KeyFinder::Outcome::none;
+    engine.tune.keyFinder.start();
+}
+
+void StVoxProcessor::storeDetectedKey()
+{
+    const auto outcome = engine.tune.keyFinder.takeOutcome();
+    if (outcome == KeyFinder::Outcome::none) return;
+    keyOutcome = outcome;
+    if (outcome == KeyFinder::Outcome::found) applyKey (getKeyFinder().getAnswers()[0]);
+}
+
+void StVoxProcessor::applyKey (const KeyFinder::Key& key)
+{
+    if (! key.isValid() || (refs.root.getInt() == key.root && getScale() == key.scale)) return;
+    undoManager.beginNewTransaction ("Key: " + key.text());
+    for (auto& [id, value] : { std::pair<juce::String, int> { ids::root, key.root }, { ids::scale, (int) key.scale } })
+    {
+        auto& p = param (id);
+        p.beginChangeGesture();
+        p.setValueNotifyingHost (p.convertTo0to1 ((float) value));
+        p.endChangeGesture();
+    }
+}
+
 void StVoxProcessor::applyVoicing (int index)
 {
     const auto& all = getVoicings();
