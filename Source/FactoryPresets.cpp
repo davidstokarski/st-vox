@@ -80,7 +80,7 @@ namespace
     }
     Values parallel (float mix) { return { { ids::compMix, mix } }; }
     Values delayIntoReverb (float amount) { return { { ids::delayToReverb, amount } }; }
-    const Values noLead { { ids::mainMute, 1.0f } };
+    Values noLead() { return { { ids::mainMute, 1.0f } }; }   // (no global: on Linux the ids can come later than it)
 }
 
 /*  The global settings (input, key, monitoring) are locked by default and stay what they are, so no preset counts on a key:
@@ -148,7 +148,7 @@ void registerFactoryPresets (st::PresetManager& pm)
     add ("Telephone", "Creative", gate (-40, -46, 40) + lowCut (450, 3) + highCut (3200, 3) + band (4, 1400, 5, 1.2f) + fet (65, 2, 70, 3.5f) + saturate (digital, 45, 60));
     add ("Deep Double", "Creative", tune (80) + Values { { ids::tuneFormant, -2.5f } } + pair (1, 0, -1, -4, 30, -4) + blend (0, 20, 4500, 10, 10) + fet (45, 0, 60, 5) + saturate (tube, 35, 55) + reverb (hall, 3.2f, 20, 14, 30));
     add ("Phased Dream", "Creative", tune (75, 20) + opto (40, 20) + modulation (phaser, 0.18f, 70, 45, 50) + delay (tapeEcho, "1/4", 45, 18, 25, 40) + reverb (hall, 6.0f, 40, 24, 45) + doubler (80, -12));
-    add ("Sung by Nobody", "Creative", noLead + tune (70, 10) + pair (1, 0, 0, -3, 45, 2) + pair (2, 4, 0, -7, 80, 1) + pair (3, 0, -1, -6, 20, -2) + blend (-1.5f, 90, 9000, 50, 45) + reverb (hall, 4.5f, 35, 0, 45) + modulation (chorus, 0.5f, 50, 0, 40));
+    add ("Sung by Nobody", "Creative", noLead() + tune (70, 10) + pair (1, 0, 0, -3, 45, 2) + pair (2, 4, 0, -7, 80, 1) + pair (3, 0, -1, -6, 20, -2) + blend (-1.5f, 90, 9000, 50, 45) + reverb (hall, 4.5f, 35, 0, 45) + modulation (chorus, 0.5f, 50, 0, 40));
 }
 
 } // namespace stvox
