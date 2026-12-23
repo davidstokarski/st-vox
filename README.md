@@ -21,6 +21,11 @@ The builds are ad-hoc signed. If macOS blocks them, run
 On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST Vox.vst3` to
 `C:\Program Files\Common Files\VST3\`. The builds aren't code-signed yet: if Windows warns you, choose More info, then Run anyway.
 
+**Download (Linux, 64-bit):**
+[ST-Vox-Linux.tar.gz](https://github.com/davidstokarski/st-vox/releases/latest/download/ST-Vox-Linux.tar.gz).
+On Linux (64-bit Intel / AMD, VST3; Ubuntu 22.04, Debian 12, Fedora 36 or newer), extract the archive and run `./install.sh`,
+or copy `ST Vox.vst3` to `~/.vst3/`.
+
 ## Quick start
 
 1. Put ST Vox on the vocal track. Leave **Voice** on Mono for a single voice; Stereo is for doubles, groups and finished stems.
