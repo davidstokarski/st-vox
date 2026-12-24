@@ -5,8 +5,9 @@ namespace stvox
 
 namespace
 {
-    // squared semitones times seconds: a semitone away for 32 ms pays for a change
-    constexpr float kPrice = 0.032f;
+    // squared semitones times seconds: a semitone away for 22 ms pays for a change, and after 12 ms more it is made
+    constexpr float kPrice = 0.022f;
+    constexpr float kMargin = 0.012f;           // so much better another note must be than the one given out
     constexpr float kVibratoPrice = 0.05f;      // on top of it in the middle of a vibrato
 }
 
@@ -15,12 +16,14 @@ void NoteChooser::reset() noexcept
     state = {};
     fresh = true;
     gap = 0.0;
+    said = -1;
     extreme = lastExtreme = vibrato = 0.0f;
     direction = swings = 0;
     sinceExtreme = swing = 0.0;
 }
 
-void NoteChooser::step (State& s, float note, float seconds, float price, ScaleMask mask) noexcept
+/** Returns what the cheapest path had paid before: the costs are kept relative to it. */
+float NoteChooser::step (State& s, float note, float seconds, float price, ScaleMask mask) noexcept
 {
     // only the notes around the voice: the others keep more than any path would pay
     const int from = juce::jlimit (0, kNotes - 1, (int) note - 14), to = juce::jlimit (0, kNotes - 1, (int) note + 15);
@@ -28,7 +31,7 @@ void NoteChooser::step (State& s, float note, float seconds, float price, ScaleM
     int best = -1;
     for (int n = 0; n < kNotes; ++n)
         if (contains (mask, n) && s.cost[(size_t) n] < cheapest) { cheapest = s.cost[(size_t) n]; best = n; }
-    if (best < 0) return;
+    if (best < 0) return 0.0f;
     const float change = cheapest + price;
     const auto origin = s.origin[(size_t) best];
     float least = 1.0e9f;
@@ -44,6 +47,39 @@ void NoteChooser::step (State& s, float note, float seconds, float price, ScaleM
         if (contains (mask, n) && c < least) { least = c; next = n; }
     }
     s.best = next;
+    return cheapest;
+}
+
+/** A vibrato counts as the note it swings around, unless the voice leaves it. */
+float NoteChooser::meant (float note) const noexcept
+{
+    const float middle = 0.5f * (swingFrom + swingTo), reach = 0.5f * std::abs (swingFrom - swingTo) + 0.3f;
+    return std::abs (note - middle) < reach ? note + vibrato * (middle - note) : note;
+}
+
+NoteChooser::Way NoteChooser::lookAhead (const Mark& m, float price, ScaleMask mask, const PitchTracker* tracker, double sampleRate, int only) const noexcept
+{
+    auto ahead = state;
+    for (int n = 0; n < kNotes; ++n)
+    {
+        ahead.origin[(size_t) n] = (int16_t) (only < 0 ? n : only);
+        if (only >= 0 && n != only) ahead.cost[(size_t) n] = state.cost[(size_t) only] + price;
+    }
+    if (only >= 0) ahead.best = only;
+    Way way;
+    double last = m.time;
+    bool voice = true;
+    if (tracker != nullptr) tracker->beyond (m.time, [&] (const PitchTracker::Frame& f)
+    {
+        voice = voice && f.period > 0.0f;
+        if (! voice || f.time <= last) return;
+        way.cost += step (ahead, meant (tracker->noteOf (f.period)), (float) ((f.time - last) / sampleRate), price, mask);
+        last = f.time;
+    });
+    if (ahead.best < 0) return way;
+    way.cost += ahead.cost[(size_t) ahead.best];
+    way.from = ahead.origin[(size_t) ahead.best];
+    return way;
 }
 
 void NoteChooser::watchVibrato (float sung, double seconds) noexcept
@@ -86,6 +122,7 @@ int NoteChooser::choose (const Mark& m, double seconds, ScaleMask mask, const Pi
         direction = swings = 0;
         vibrato = 0.0f;
         fresh = false;
+        said = -1;
     }
     else if (gap > 0.0)
         for (auto& c : state.cost) c = juce::jmin (c, kPrice * (float) juce::jmax (0.0, 1.0 - gap / 0.08));
@@ -93,29 +130,13 @@ int NoteChooser::choose (const Mark& m, double seconds, ScaleMask mask, const Pi
 
     watchVibrato (m.note, seconds);
     const float price = kPrice + kVibratoPrice * vibrato;
-    // a vibrato counts as the note it swings around, unless the voice leaves it
-    auto meant = [this] (float note)
-    {
-        const float middle = 0.5f * (swingFrom + swingTo), reach = 0.5f * std::abs (swingFrom - swingTo) + 0.3f;
-        return std::abs (note - middle) < reach ? note + vibrato * (middle - note) : note;
-    };
     step (state, meant (m.note), (float) seconds, price, mask);
 
-    if (tracker == nullptr) return state.best >= 0 ? state.best : nearestScaleNote (m.note, mask);
-
     // what comes next, as far as it is known: which note does the best way through it start from?
-    auto ahead = state;
-    for (int n = 0; n < kNotes; ++n) ahead.origin[(size_t) n] = (int16_t) n;
-    double last = m.time;
-    bool voice = true;
-    tracker->beyond (m.time, [&] (const PitchTracker::Frame& f)
-    {
-        voice = voice && f.period > 0.0f;
-        if (! voice || f.time <= last) return;
-        step (ahead, meant (tracker->noteOf (f.period)), (float) ((f.time - last) / sampleRate), price, mask);
-        last = f.time;
-    });
-    return ahead.best >= 0 ? ahead.origin[(size_t) ahead.best] : nearestScaleNote (m.note, mask);
+    const auto best = lookAhead (m, price, mask, tracker, sampleRate, -1);
+    if (best.from < 0) return nearestScaleNote (m.note, mask);
+    if (said >= 0 && best.from != said && lookAhead (m, price, mask, tracker, sampleRate, said).cost - best.cost < kMargin) return said;
+    return said = best.from;
 }
 
 } // namespace stvox

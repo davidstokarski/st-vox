@@ -1,16 +1,19 @@
 #pragma once
 #include "Pitch.h"
-#include "NoteChooser.h"
+#include "../Scales.h"
 
 namespace stvox
 {
 
 /** Finds the key and the scale of a melody by listening to somebody sing it.
 
-    It hears the notes as they are sung, before Tune moves them, and works out which note is meant each time (NoteChooser), after
-    taking off how sharp or flat the singer is on the whole. For every root and scale it then asks how likely such a melody would
-    be there: how long each step of the scale is held, and where phrases come to rest. Scales that share their notes (a major key
-    and its relative minor) can only be told apart by that second kind of evidence; for Tune and the harmonies they are the same.
+    It hears the notes as they are sung, before Tune moves them, and keeps the pitch each one came to rest on as it was: untrained
+    singers land between the keys of a piano, so deciding on a semitone note by note would count many of them wrong. Instead every
+    scale is tried at every place of its root, in steps of a twentieth of a semitone, and each note tells how likely it would be
+    there: near a step of the scale, more so near one that melodies use much, or a slip. How sharp or flat the singer is comes out
+    along with the key. "No scale at all" is one of the possibilities, for melodies that wander over all twelve notes. Scales that
+    share their notes (a major key and its relative minor) can only be told apart by where phrases come to rest and by the first
+    note; for Tune and the harmonies they are the same.
 
     It listens until the answer is clear, for 8 to 25 seconds of singing (pauses don't count). Pentatonic scales are never
     chosen: a melody that has used five notes so far fits a scale of seven too, and that one won't bend the other two later on. */
@@ -30,18 +33,23 @@ public:
     static constexpr int numAnswers = 3;
     using Answers = std::array<Key, numAnswers>;         // the likeliest first
 
-    /** What has been heard of a melody: per pitch class, the seconds the voice rested on it, how often it came and how often a phrase
-        ended on it, and the first note. */
+    /** What the notes heard so far say: for every scale, and for none at all, how likely they are with its root at each place of
+        the octave (as a logarithm); and the notes themselves. */
     struct Evidence
     {
-        std::array<float, 12> held {}, counted {}, ended {};
-        int first = -1;
-        void add (int note, float seconds, bool endsPhrase) noexcept;
+        static constexpr int kFine = 20, kPlaces = 12 * kFine, kScales = 6, kNotes = 128;
+        std::array<std::array<float, kPlaces>, kScales + 1> score {};
+        std::array<uint8_t, kNotes> notes {};            // their places
+        int count = 0;
+        /** A note that came to rest on a pitch (a MIDI note with fractions) for so long. */
+        void add (float pitch, float seconds, bool endsPhrase) noexcept;
     };
     /** certainty: how likely the notes of the first answer's scale are the right ones, whatever its root is called; 0 if the melody
-        has too few different notes to tell, or doesn't stay in any scale. */
+        has too few different notes to tell. */
     struct Judgement { Answers answers; float certainty = 0.0f; };
     static Judgement judge (const Evidence&) noexcept;
+
+    KeyFinder();
 
     // Message thread
     void start() noexcept   { beginning.store (true); }
@@ -67,7 +75,9 @@ public:
 
 private:
     void forget() noexcept;
-    void endNote (bool endsPhrase) noexcept;
+    void endNote() noexcept;
+    void endPhrase() noexcept;
+    Judgement judgeSoFar() const noexcept;
     void publish (const Judgement&) noexcept;
     void conclude() noexcept;
 
@@ -79,12 +89,14 @@ private:
 
     // audio thread
     int64_t read = -1;
-    NoteChooser chooser;
     Evidence evidence;
-    float sung = 0.0f, sinceJudged = 0.0f, silence = 0.0f, length = 0.0f;
-    int note = -1;
-    float cosine = 0.0f, sine = 0.0f, detune = 0.0f;     // how sharp the singer is, as an angle and in semitones
-    float calm = 0.0f, speed = 0.0f;
+    float sung = 0.0f, sinceJudged = 0.0f, silence = 0.0f;
+    float calm = 0.0f, speed = 0.0f;                     // the pitch without its trembling, and how fast it moves
+    bool sounding = false;
+    // the note being sung, and the last one, until it is known whether it ended a phrase
+    std::array<float, 80> rested {};                     // seconds on each pitch, in twentieths from two semitones below `origin` on
+    float origin = 0.0f, middle = 0.0f, length = 0.0f, away = 0.0f;
+    float lastPitch = 0.0f, lastLength = 0.0f;
 };
 
 } // namespace stvox

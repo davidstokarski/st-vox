@@ -44,13 +44,16 @@ Plugin-specific notes:
   on the plain low-passed copy (on the dark one G2 no longer nulls). A note keeps the place in the waveform its first mark got:
   that is chosen over several periods, and again while the voice is still rising out of near silence. `PsolaVoice` resynthesises
   from grains at the marks and matches their loudness to the source (`loudness()`): an "ee" shifted up an octave would otherwise
-  lose 19 dB. `Tune`: `NoteChooser` decides on the note by the cheapest path as well (a price per change, more in a vibrato). It
+  lose 19 dB. What counts as voice depends on the level: the further below the voice so far, the clearer it has to be, or breath and
+  room get tuned and sung along by the harmonies. `Tune`: `NoteChooser` decides on the note by the cheapest path as well (a price per
+  change, more in a vibrato) and keeps the note it gave out until another is better by a margin, or a pitch between two notes flutters. It
   hands its marks on to `Harmonizer` and the `Doubler` (two more PSOLA takes of the lead), so nobody needs a second analysis.
   Harmonies have a line of their own: the interval changes with the lead's pitch on its way to the next note, a MIDI voice stays
   on its key and takes over only vibrato and drift. Effects run delay, modulation, doubler, reverb, so that the first three can
   send into the reverb. `Scales.*` has scales, intervals and the voicings.
-- Key detection (`KeyFinder`, owned by `Tune`): hears the notes before Tune moves them, takes off how flat or sharp the singer is,
-  and asks for every root and scale how likely the melody is there (time held, how often, first note, phrase ends). `certainty` is
+- Key detection (`KeyFinder`, owned by `Tune`): hears the notes before Tune moves them and keeps the pitch each came to rest on, never
+  rounded to a semitone: untrained singers land in between. Every scale is tried with its root at every twentieth of a semitone, "no
+  scale" is one of the possibilities, and how flat or sharp the singer is comes out along with the key. `certainty` is
   about the notes of the scale: relative keys share them and count together. Fewer than four notes, or a melody that fits no scale,
   is "No clear key" and changes nothing; pentatonics are never chosen. The processor's timer sets root and scale as one undo step
   (`storeDetectedKey`), also with the window closed. `finish()` answers on the message thread, because a stopped host sends no audio.
@@ -69,10 +72,13 @@ Plugin-specific notes:
   `--render in.wav out.wav [id=value ...]` renders a file latency-compensated, `--voice out.wav` writes the synthetic singer.
 - `--bench [scenarios] [--all]` puts numbers on Tune (pitch, pulses missed, colour of a transposition, time on another note than the
   one meant) with a singer who is hard to follow (`tests/Singer.h`); `singer` in the normal tests holds the limits. Compare it before
-  and after every change to `Pitch` or `Tune`. `--marks in.wav out.csv` writes the pitch marks of a recording.
+  and after every change to `Pitch` or `Tune`. `--marks in.wav out.csv` writes the pitch marks of a recording, `--clips list.txt outdir`
+  follows many recordings at once (pitch, hard tuning, a third above, the key found).
 - Sessions of 0.1.0 (`state-compat`): what doesn't follow the pitch must sound identical. Tune, harmonies and doubler have a new engine
   since then: there latency, parameters and loudness are compared (`followsPitch()`).
-- The tests sing with a synthetic voice (`tests/Voice.h`). Check changes to Tune and the harmonies on real vocals too.
+- The tests sing with a synthetic voice (`tests/Voice.h`). Check changes to Tune, the harmonies and the key on real vocals too, and
+  on untrained singers: Zenodo has vocadito (5578807, with pitch and notes marked by musicians) and Tararira (24750005, Beatles songs
+  with their melodies), both CC BY 4.0. Keep them outside the repository.
 - With `ST_COPY_AFTER_BUILD=ON` (see `build/CMakeCache.txt`) building the plug-in targets, or everything, replaces the plug-ins
   installed in `~/Library/Audio/Plug-Ins`. While developing, build only `--target StVoxPluginTests`.
 - Release: `scripts/release.sh`.

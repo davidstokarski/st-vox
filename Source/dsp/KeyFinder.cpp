@@ -1,5 +1,4 @@
 #include "KeyFinder.h"
-#include <bit>
 
 namespace stvox
 {
@@ -8,80 +7,127 @@ namespace
 {
     constexpr float kLeast = 8.0f, kMost = 25.0f;        // seconds of singing it listens for
     constexpr float kEnough = 3.0f;                      // with less it doesn't answer even when asked to
-    constexpr float kClear = 0.4f, kSettled = 0.92f;     // certainty to answer at all, and to answer before the time is up
+    constexpr float kClear = 0.5f, kSettled = 0.97f;     // certainty to answer at all, and to answer before the time is up
+    constexpr float kSure = 0.8f, kNamed = 16.0f;        // how sure of the root it wants to be until so many seconds have been sung
     constexpr int kFewest = 4;                           // different notes: with three, too many keys are as good
-    constexpr float kInside = 0.91f;                     // of the time must be spent on notes of the scale
     constexpr float kResting = 8.0f;                     // semitones per second: faster is a slide
-    constexpr float kPhraseEnd = 0.3f;                   // a pause this long ends a phrase
+    constexpr float kLeaving = 0.6f, kLeft = 0.045f;     // so far from the middle of a note, for so long: it is over
+    constexpr float kBreak = 0.06f, kPhraseEnd = 0.3f;   // pauses: a longer one ends a note, a phrase
 
     /** A scale and how melodies use it: the share of each semitone above the root, and how common the scale is. */
     struct Profile { Scale scale; float prior; std::array<float, 12> use; };
-    constexpr Profile profiles[] = {
-        //                                     1     b2 2      b3     3      4      b5     5      b6     6      b7     7
-        { Scale::major,         0.440f, { 0.20f, 0, 0.15f, 0,     0.18f, 0.10f, 0,     0.18f, 0,     0.11f, 0,     0.08f } },
-        { Scale::naturalMinor,  0.505f, { 0.21f, 0, 0.13f, 0.18f, 0,     0.13f, 0,     0.17f, 0.07f, 0,     0.11f, 0     } },
-        { Scale::harmonicMinor, 0.014f, { 0.21f, 0, 0.13f, 0.18f, 0,     0.13f, 0,     0.18f, 0.08f, 0,     0,     0.09f } },
-        { Scale::melodicMinor,  0.002f, { 0.21f, 0, 0.13f, 0.18f, 0,     0.13f, 0,     0.18f, 0,     0.08f, 0,     0.09f } },
-        { Scale::dorian,        0.020f, { 0.21f, 0, 0.13f, 0.17f, 0,     0.13f, 0,     0.17f, 0,     0.09f, 0.10f, 0     } },
-        { Scale::mixolydian,    0.014f, { 0.20f, 0, 0.14f, 0,     0.17f, 0.12f, 0,     0.18f, 0,     0.10f, 0.09f, 0     } },
-        { Scale::blues,         0.005f, { 0.24f, 0, 0,     0.20f, 0,     0.15f, 0.08f, 0.18f, 0,     0,     0.15f, 0     } },
+    constexpr Profile profiles[KeyFinder::Evidence::kScales] = {
+        //                                     1     b2 2      b3     3      4      b5 5      b6     6      b7     7
+        { Scale::major,         0.440f, { 0.20f, 0, 0.15f, 0,     0.18f, 0.10f, 0, 0.18f, 0,     0.11f, 0,     0.08f } },
+        { Scale::naturalMinor,  0.505f, { 0.21f, 0, 0.13f, 0.18f, 0,     0.13f, 0, 0.17f, 0.07f, 0,     0.11f, 0     } },
+        { Scale::harmonicMinor, 0.014f, { 0.21f, 0, 0.13f, 0.18f, 0,     0.13f, 0, 0.18f, 0.08f, 0,     0,     0.09f } },
+        { Scale::melodicMinor,  0.002f, { 0.21f, 0, 0.13f, 0.18f, 0,     0.13f, 0, 0.18f, 0,     0.08f, 0,     0.09f } },
+        { Scale::dorian,        0.020f, { 0.21f, 0, 0.13f, 0.17f, 0,     0.13f, 0, 0.17f, 0,     0.09f, 0.10f, 0     } },
+        { Scale::mixolydian,    0.014f, { 0.20f, 0, 0.14f, 0,     0.17f, 0.12f, 0, 0.18f, 0,     0.10f, 0.09f, 0     } },
     };
-    constexpr float kOutside = 0.006f;                   // share of a note that isn't in the scale: singers slide, melodies borrow
-    constexpr float kPassing = 0.03f;                    // so much of any note is put down to slides
+    constexpr float kNoScale = 5.0f;                     // how common melodies without a scale are taken to be: it has to be convinced
+    constexpr float kSpread = 0.25f;                     // semitones: how exactly notes are hit
+    constexpr float kSlip = 0.03f;                       // the share of notes that belong nowhere
+    constexpr float kTuning = 0.35f;                     // semitones: how far from A = 440 Hz singers are on the whole
+    constexpr float kWeight = 2.2f, kFull = 0.3f;        // what a note counts for, once it is held for so many seconds
     constexpr float kEnd = 0.35f, kFirst = 0.6f;         // for the root: a phrase that ends there, the first note
+
+    using Places = std::array<float, KeyFinder::Evidence::kPlaces>;
+
+    /** Everything that depends only on how far a note lies above the root, in twentieths of a semitone. */
+    struct Tables
+    {
+        std::array<Places, KeyFinder::Evidence::kScales + 1> likely {}, before {};      // of a note; of a scale at a place before any note is heard
+        Places root {};                                  // how surely a note is the root
+        Tables()
+        {
+            constexpr int fine = KeyFinder::Evidence::kFine, places = KeyFinder::Evidence::kPlaces, scales = KeyFinder::Evidence::kScales;
+            const auto hit = [] (int place, int step)
+            {
+                const int d = (place - step * fine + places + places / 2) % places - places / 2;
+                const float x = (float) d / (float) fine / kSpread;
+                return std::exp (-0.5f * x * x);
+            };
+            const float height = 1.0f / (kSpread * std::sqrt (juce::MathConstants<float>::twoPi));
+            for (int s = 0; s <= scales; ++s)
+                for (int i = 0; i < places; ++i)
+                {
+                    float sum = 0.0f, all = 0.0f;
+                    for (int step = 0; step < 12; ++step)
+                    {
+                        const float use = s < scales ? profiles[s].use[(size_t) step] : 1.0f;
+                        sum += use * hit (i, step);
+                        all += use;
+                    }
+                    likely[(size_t) s][(size_t) i] = std::log ((1.0f - kSlip) * height * sum / all + kSlip / 12.0f);
+                    const float off = (float) ((i + fine / 2) % fine - fine / 2) / (float) fine / kTuning;
+                    before[(size_t) s][(size_t) i] = std::log (s < scales ? profiles[s].prior : kNoScale) - 0.5f * off * off;
+                }
+            for (int i = 0; i < places; ++i) root[(size_t) i] = hit (i, 0);
+        }
+    };
+    const Tables& tables() { static const Tables t; return t; }
+
+    int placeOf (float pitch) noexcept
+    {
+        constexpr int places = KeyFinder::Evidence::kPlaces;
+        return ((juce::roundToInt (pitch * (float) KeyFinder::Evidence::kFine) % places) + places) % places;
+    }
 }
 
-void KeyFinder::Evidence::add (int n, float seconds, bool endsPhrase) noexcept
-{
-    if (seconds < 0.05f) return;                         // passed through
-    const int pc = ((n % 12) + 12) % 12;
-    if (first < 0 && seconds > 0.12f) first = pc;
-    held[(size_t) pc] += juce::jmin (seconds, 0.9f);     // one long note isn't a melody
-    counted[(size_t) pc] += juce::jmin (1.0f, seconds * 5.0f);
-    if (endsPhrase) ended[(size_t) pc] += juce::jlimit (0.3f, 1.0f, seconds * 2.0f);
-}
+KeyFinder::KeyFinder() { tables(); }                     // made here, not on the audio thread
 
-/** The share of each pitch class: half by the time it is held, half by how often it comes. */
-static std::array<float, 12> sharesOf (const KeyFinder::Evidence& e) noexcept
+void KeyFinder::Evidence::add (float pitch, float seconds, bool endsPhrase) noexcept
 {
-    float held = 1.0e-9f, counted = 1.0e-9f, all = 1.0e-9f;
-    for (size_t pc = 0; pc < 12; ++pc) { held += e.held[pc]; counted += e.counted[pc]; }
-    std::array<float, 12> share {};
-    for (size_t pc = 0; pc < 12; ++pc) all += share[pc] = juce::jmax (0.0f, 0.5f * (e.held[pc] / held + e.counted[pc] / counted) - kPassing);
-    for (auto& v : share) v /= all;
-    return share;
+    const auto& t = tables();
+    const int place = placeOf (pitch);
+    const float weight = kWeight * juce::jmin (1.0f, seconds / kFull);
+    const float home = (count == 0 && seconds > 0.12f ? kFirst : 0.0f) + (endsPhrase ? kEnd * juce::jlimit (0.3f, 1.0f, seconds * 2.0f) : 0.0f);
+    for (int r = 0; r < kPlaces; ++r)
+    {
+        const auto above = (size_t) (place >= r ? place - r : place - r + kPlaces);
+        for (size_t s = 0; s < score.size(); ++s) score[s][(size_t) r] += weight * t.likely[s][above];
+        if (home > 0.0f) for (size_t s = 0; s < kScales; ++s) score[s][(size_t) r] += home * t.root[above];
+    }
+    if (count < kNotes) notes[(size_t) count++] = (uint8_t) place;
 }
 
 KeyFinder::Judgement KeyFinder::judge (const Evidence& e) noexcept
 {
+    constexpr int fine = Evidence::kFine, places = Evidence::kPlaces, scales = Evidence::kScales;
     Judgement out;
-    float notes = 0.0f, ends = 0.0f;
-    for (size_t pc = 0; pc < 12; ++pc) { notes += e.counted[pc]; ends += e.ended[pc]; }
-    if (notes <= 0.0f) return out;
-    const auto share = sharesOf (e);
-    const float weight = 0.85f * 16.0f * (1.0f - std::exp (-notes / 16.0f));       // notes depend on each other: many of them count for less
-
-    std::array<float, 12 * std::size (profiles)> score {};
+    if (e.count == 0) return out;
+    const auto& t = tables();
     float top = -1.0e9f;
-    for (size_t s = 0; s < std::size (profiles); ++s)
-        for (size_t r = 0; r < 12; ++r)
+    for (size_t s = 0; s < e.score.size(); ++s)
+        for (size_t r = 0; r < (size_t) places; ++r) top = juce::jmax (top, e.score[s][r] + t.before[s][r]);
+
+    // every place of a root belongs to the nearest key
+    std::array<float, 12 * scales> score {};
+    std::array<int, 12 * scales> best {};                // the likeliest place
+    std::array<float, 12 * scales> most {};
+    float total = 1.0e-9f;
+    for (int s = 0; s <= scales; ++s)
+        for (int r = 0; r < places; ++r)
         {
-            const auto& p = profiles[s];
-            float sum = std::log (p.prior) + kEnd * e.ended[r] / (1.0f + 0.2f * ends) + (e.first == (int) r ? kFirst : 0.0f);
-            for (size_t i = 0; i < 12; ++i) sum += weight * share[(r + i) % 12] * std::log (juce::jmax (kOutside, p.use[i]));
-            score[s * 12 + r] = sum;
-            top = juce::jmax (top, sum);
+            const float p = std::exp (e.score[(size_t) s][(size_t) r] + t.before[(size_t) s][(size_t) r] - top);
+            total += p;
+            if (s == scales) continue;
+            const auto key = (size_t) (s * 12 + (r + fine / 2) / fine % 12);
+            score[key] += p;
+            if (p > most[key]) { most[key] = p; best[key] = r; }
         }
-    float total = 0.0f;
-    for (auto& s : score) { s = std::exp (s - top); total += s; }
 
     const auto keyAt = [&] (size_t i) { return Key { (int) (i % 12), profiles[i / 12].scale, score[i] / total }; };
-    const auto mask = keyAt ((size_t) (std::max_element (score.begin(), score.end()) - score.begin())).mask();
-    float same = 0.0f, in = 0.0f, held = 1.0e-9f;
-    int used = 0;
+    const auto first = (size_t) (std::max_element (score.begin(), score.end()) - score.begin());
+    const auto mask = keyAt (first).mask();
+    float same = 0.0f;
     for (size_t i = 0; i < score.size(); ++i) if (const auto k = keyAt (i); k.mask() == mask) same += k.likelihood;
-    for (int pc = 0; pc < 12; ++pc) { used += share[(size_t) pc] > 0.0f; if (contains (mask, pc)) in += e.held[(size_t) pc]; held += e.held[(size_t) pc]; }
-    out.certainty = used >= kFewest && in > kInside * held ? same : 0.0f;
+    unsigned used = 0;                                   // the different notes, counted from that root
+    for (int i = 0; i < e.count; ++i) used |= 1u << (((int) e.notes[(size_t) i] - best[first] + places + fine / 2) / fine % 12);
+    int different = 0;
+    for (; used != 0; used &= used - 1) ++different;
+    out.certainty = different >= kFewest ? same : 0.0f;
 
     for (auto& answer : out.answers)
     {
@@ -138,21 +184,48 @@ void KeyFinder::finish() noexcept
 
 void KeyFinder::forget() noexcept
 {
-    chooser.reset();
     evidence = {};
-    sung = sinceJudged = silence = length = 0.0f;
-    note = -1;
-    cosine = sine = detune = calm = speed = 0.0f;
+    rested = {};
+    sung = sinceJudged = silence = 0.0f;
+    calm = speed = origin = middle = length = away = lastPitch = lastLength = 0.0f;
+    sounding = false;
     read = -1;
     heard = 0.0f;
     publish ({});
 }
 
-void KeyFinder::endNote (bool endsPhrase) noexcept
+/** The note that was sung is over: its pitch is the one it was below for half of the time. */
+void KeyFinder::endNote() noexcept
 {
-    if (note >= 0) evidence.add (note, length, endsPhrase);
-    note = -1;
-    length = 0.0f;
+    if (length >= 0.05f)                                 // or it was passed through
+    {
+        if (lastLength > 0.0f) evidence.add (lastPitch, lastLength, false);
+        float sum = 0.0f;
+        size_t i = 0;
+        while (i + 1 < rested.size() && (sum += rested[i]) < 0.5f * length) ++i;
+        lastPitch = origin + (float) i / 20.0f - 2.0f;
+        lastLength = length;
+    }
+    rested = {};
+    length = away = 0.0f;
+}
+
+void KeyFinder::endPhrase() noexcept
+{
+    endNote();
+    if (lastLength <= 0.0f) return;
+    evidence.add (lastPitch, lastLength, true);
+    lastLength = 0.0f;
+    publish (judge (evidence));
+}
+
+/** With the notes that are still waiting to be told whether they end a phrase: somebody may ask for the answer at any time. */
+KeyFinder::Judgement KeyFinder::judgeSoFar() const noexcept
+{
+    if (lastLength <= 0.0f) return judge (evidence);
+    auto all = evidence;
+    all.add (lastPitch, lastLength, false);
+    return judge (all);
 }
 
 void KeyFinder::follow (const MarkTrack& marks, double sampleRate) noexcept
@@ -164,57 +237,54 @@ void KeyFinder::follow (const MarkTrack& marks, double sampleRate) noexcept
         beginning = false;
     }
     if (! listening) return;
-    if (read < 0) { read = marks.size(); chooser.reset(); }
+    if (read < 0) read = marks.size();
 
     for (; read < marks.size(); ++read)
     {
         if (read < marks.oldest()) continue;
-        Mark m = marks[read];
+        const Mark m = marks[read];
         const auto seconds = (float) (m.period / sampleRate);
         if (! m.voiced)
         {
-            chooser.rest (seconds);
             silence += seconds;
-            if (note >= 0 && silence >= kPhraseEnd) endNote (true);
-            calm = 0.0f;
+            sounding = false;
+            if (silence >= kBreak) endNote();
+            if (silence >= kPhraseEnd) endPhrase();
             continue;
         }
         silence = 0.0f;
 
-        // does the voice rest on a note, or is it on its way? (in semitones per second, without the trembling from pulse to pulse)
-        if (calm <= 0.0f) { calm = m.note; speed = 0.0f; }
+        // does the voice rest on a note, or is it on its way?
+        if (! sounding) { calm = m.note; speed = 0.0f; sounding = true; }
         const float before = calm, follow = 1.0f - std::exp (-seconds / 0.012f);
         calm += follow * (m.note - calm);
         speed += follow * ((calm - before) / seconds - speed);
-        const bool rests = std::abs (speed) < kResting;
-
-        // sharp or flat on the whole?
-        if (rests)
+        if (length > 0.0f)
         {
-            const float fade = 1.0f - seconds / 6.0f;
-            cosine = cosine * fade + seconds * std::cos (juce::MathConstants<float>::twoPi * m.note);
-            sine = sine * fade + seconds * std::sin (juce::MathConstants<float>::twoPi * m.note);
-            const float sure = std::sqrt (cosine * cosine + sine * sine);
-            detune = sure > 0.0f ? std::atan2 (sine, cosine) / juce::MathConstants<float>::twoPi * juce::jmin (1.0f, sure) : 0.0f;
+            away = std::abs (calm - middle) > kLeaving ? away + seconds : juce::jmax (0.0f, away - seconds);
+            if (away > kLeft) endNote();
+        }
+        if (std::abs (speed) < kResting && away <= 0.0f)
+        {
+            if (length <= 0.0f) origin = middle = calm;
+            length += seconds;
+            middle += (calm - middle) * seconds / juce::jmin (length, 0.3f);
+            rested[(size_t) juce::jlimit (0, (int) rested.size() - 1, juce::roundToInt ((calm - origin + 2.0f) * 20.0f))] += seconds;
         }
 
-        m.note -= detune;
-        const int meant = chooser.choose (m, seconds, kChromaticMask, nullptr, sampleRate);
-        if (meant != note) { endNote (false); note = meant; }
-        if (rests || chooser.getVibrato() > 0.4f) length += seconds;
         sung += seconds;
         sinceJudged += seconds;
         if (sinceJudged < 0.25f) continue;
 
         sinceJudged = 0.0f;
-        const auto j = judge (evidence);
+        const auto j = judgeSoFar();
         publish (j);
-        const bool settled = j.certainty > kSettled;
+        // clear which notes, and for a while also which of the keys that share them
+        const bool settled = j.certainty > kSettled && (sung > kNamed || j.answers[0].likelihood > kSure);
         heard = juce::jmax (heard.load(), juce::jmin (0.99f, sung / kMost), settled ? juce::jmin (0.99f, sung / kLeast) : 0.0f);
         if (sung >= kMost || (settled && sung >= kLeast))
         {
-            endNote (true);
-            publish (judge (evidence));
+            endPhrase();
             conclude();
             return;
         }

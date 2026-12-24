@@ -497,6 +497,7 @@ static void testSinger()
             std::cout << "  " << what.paddedRight (' ', 18) << "pitch wrong " << juce::String (pitch, 2) << " %, pulses missed " << juce::String (s.slips, 2) << " %, on another note " << juce::String (s.off, 1) << " %\n";
             check (pitch < (mixing ? l.pitch : l.pitchTracking), what + ": the pitch is wrong " + juce::String (pitch, 2) + " % of the time");
             check (s.slips < (mixing ? l.slips : l.slipsTracking), what + ": " + juce::String (s.slips, 2) + " % of the marks miss a pulse");
+            if (juce::String (l.name) == "words") check (s.invented < 16.0, what + ": breath and room are taken for the voice " + juce::String (s.invented, 1) + " % of the time");
             check (s.off < (mixing ? l.off : l.offTracking), what + ": tuned to another note " + juce::String (s.off, 1) + " % of the time");
         }
         for (double sr : { 44100.0, 48000.0, 96000.0 })
@@ -514,8 +515,14 @@ static void testSinger()
     }
 }
 
+/** What untrained singers do: every note somewhere else, held between two of them. */
 static void testKey()
 {
+    int changes = 0;
+    for (int seed = 1; seed <= 20; ++seed) changes += pitchbench::changesBetweenNotes (seed);
+    std::cout << "A pitch held between two notes: the note changes " << juce::String (changes / 20.0, 1) << " times in ten seconds\n";
+    check (changes < 20 * 8.5, "a trembling pitch between two notes makes the note jump");
+
     std::cout << "The key found from the voice\n";
     for (bool mixing : { true, false })
     {
@@ -526,6 +533,12 @@ static void testKey()
         check (s.sameNotes >= s.answered * 9 / 10, "the wrong key is found");
         check (s.exact >= s.answered * 6 / 10, "the relative key is found too often");
         check (s.keylessAnswered <= 1, "a key is found where there is none");
+
+        const auto u = pitchbench::keysFound (mixing, 2, 11, 0.8);
+        std::cout << "    untrained: " << u.songs << " songs, answered " << u.answered << ", right notes " << u.sameNotes << "; without a key " << u.keyless << ", answered " << u.keylessAnswered << "\n";
+        check (u.answered >= u.songs * 3 / 4, "an untrained singer gets no key");
+        check (u.sameNotes >= u.answered * 8 / 10, "an untrained singer gets the wrong key");
+        check (u.keylessAnswered <= 1, "a key is found where an untrained singer has none");
     }
 
     const auto play = [] (StVoxProcessor& p, const juce::AudioBuffer<float>& song, juce::AudioBuffer<float>* out = nullptr)
@@ -2061,6 +2074,7 @@ int main (int argc, char** argv)
     if (args.contains ("--bench")) { args.removeString ("--bench"); return pitchbench::run (args); }
     if (args.contains ("--sing")) { args.removeString ("--sing"); return pitchbench::writeScenario (args); }
     if (args.contains ("--marks")) { args.removeString ("--marks"); return pitchbench::writeMarks (args); }
+    if (args.contains ("--clips")) { args.removeString ("--clips"); return pitchbench::followClips (args); }
     if (args.contains ("--paint-profile"))
     {
         juce::PropertySet stars;

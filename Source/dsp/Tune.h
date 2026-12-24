@@ -1,5 +1,6 @@
 #pragma once
 #include "KeyFinder.h"
+#include "NoteChooser.h"
 
 namespace stvox
 {

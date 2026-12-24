@@ -1,5 +1,5 @@
 // How well the voice is followed and rebuilt, in numbers: `StVoxPluginTests --bench [names]` sings the scenarios of Singer.h,
-// `--marks in.wav out.csv [tracking]` writes the pitch marks of a recording.
+// `--marks in.wav out.csv [tracking]` writes the pitch marks of a recording, `--clips list.txt outdir` follows many recordings.
 #include "Singer.h"
 #include "dsp/Tune.h"
 #include "dsp/Harmonizer.h"
@@ -287,7 +287,7 @@ namespace
         std::vector<Note> notes;
         double off = 0.0, vibrato = 0.0;
 
-        Song (juce::Random& random, double seconds, int root, stvox::ScaleMask mask, bool keyless)
+        Song (juce::Random& random, double seconds, int root, stvox::ScaleMask mask, bool keyless, double most)
         {
             const int home = 60 + root - (root > 6 ? 12 : 0);
             int now = home;
@@ -304,7 +304,7 @@ namespace
                     else if (last && random.nextFloat() < 0.6f) now = moveInScale (home, rests[random.nextInt (5)], mask);
                     else if (const int to = moveInScale (now, steps[random.nextInt (9)], mask); std::abs (to - home) > 9) now = home;
                     else now = to;
-                    notes.push_back ({ t, length, (double) now, 0.2 * (random.nextDouble() + random.nextDouble() - 1.0), last });
+                    notes.push_back ({ t, length, (double) now, most * (random.nextDouble() + random.nextDouble() - 1.0), last });
                     t += length;
                 }
             }
@@ -332,7 +332,7 @@ namespace
     };
 }
 
-KeyScore keysFound (bool mixing, int rounds, int seed)
+KeyScore keysFound (bool mixing, int rounds, int seed, double miss)
 {
     constexpr double sr = 44100.0, seconds = 40.0;
     const int total = rounds * 26;                       // 12 keys, major and minor, and two without a key
@@ -350,7 +350,7 @@ KeyScore keysFound (bool mixing, int rounds, int seed)
                 const bool keyless = job % 26 >= 24;
                 const auto scale = job % 26 < 12 ? Scale::major : Scale::naturalMinor;
                 const auto mask = makeScaleMask (scale, root, 0);
-                const Song song (random, seconds - 2.0, root, mask, keyless);
+                const Song song (random, seconds - 2.0, root, mask, keyless, miss);
                 Singer::Flaws flaws;
                 flaws.jitter = 0.008; flaws.shimmer = 0.08; flaws.room = 0.1; flaws.noise = 0.0005;
                 const auto take = Singer::sing (sr, seconds, [&] (double at) { return song.at (at); }, flaws);
@@ -390,6 +390,28 @@ KeyScore keysFound (bool mixing, int rounds, int seed)
     }
     sum.seconds /= juce::jmax (1, sum.answered);
     return sum;
+}
+
+int changesBetweenNotes (int seed)
+{
+    juce::Random random (seed);
+    NoteChooser chooser;
+    double tremble = 0.0;
+    int last = -1, changes = 0;
+    constexpr double sr = 48000.0, seconds = 1.0 / 260.0;
+    for (int i = 0; i < (int) (10.0 / seconds); ++i)
+    {
+        tremble += 0.03 * (random.nextDouble() * 2.0 - 1.0) - 0.04 * tremble;
+        Mark m;
+        m.time = i * seconds * sr;
+        m.period = (float) (seconds * sr);
+        m.voiced = true;
+        m.note = (float) (60.5 + tremble);
+        const int note = chooser.choose (m, seconds, kChromaticMask, nullptr, sr);
+        changes += last >= 0 && note != last;
+        last = note;
+    }
+    return changes;
 }
 
 static int writeWav (const juce::String& path, const std::vector<float>& audio, double sr)
@@ -438,6 +460,103 @@ int writeMarks (const juce::StringArray& args)
     juce::String text ("time,voiced,period,left,note\n");
     for (auto& m : f.marks) text << juce::String (m.time / reader->sampleRate, 6) << "," << (m.voiced ? 1 : 0) << "," << m.period << "," << m.left << "," << m.note << "\n";
     cwd.getChildFile (args[1]).replaceWithText (text);
+    return 0;
+}
+
+/** `--clips list.txt outdir`: a list of recordings, one `path[;scale mask]` per line. Writes what hard tuning in that scale makes of
+    each (`name.mixing.csv`: the voice, `name.mixing.tuned.csv`, `name.mixing.third.csv`: a harmony a third above; the same for
+    tracking) and `keys.csv`, the key found in it, with the seconds it took. */
+int followClips (const juce::StringArray& args)
+{
+    const auto cwd = juce::File::getCurrentWorkingDirectory(), out = cwd.getChildFile (args[1]);
+    out.createDirectory();
+    juce::StringArray lines;
+    lines.addLines (cwd.getChildFile (args[0]).loadFileAsString());
+    lines.removeEmptyStrings();
+    std::vector<juce::String> keys ((size_t) lines.size() * 2);
+    std::atomic<int> next { 0 };
+    std::vector<std::thread> threads;
+    for (unsigned t = 0; t < juce::jlimit (1u, 6u, std::thread::hardware_concurrency()); ++t)
+        threads.emplace_back ([&]
+        {
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            for (int job; (job = next++) < lines.size() * 2;)
+            {
+                const auto file = cwd.getChildFile (lines[job / 2].upToFirstOccurrenceOf (";", false, false));
+                const bool mixing = job % 2 == 0;
+                std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+                if (reader == nullptr) { keys[(size_t) job] = "can't read " + file.getFullPathName() + "\n"; continue; }
+                juce::AudioBuffer<float> in (2, (int) reader->lengthInSamples);
+                reader->read (&in, 0, in.getNumSamples(), 0, true, true);
+                std::vector<float> mono ((size_t) in.getNumSamples());
+                for (int i = 0; i < in.getNumSamples(); ++i) mono[(size_t) i] = 0.5f * (in.getSample (0, i) + in.getSample (1, i));
+                const double sr = reader->sampleRate;
+
+                Tune::Params p;
+                p.speed = 1.0f;
+                p.scale = Scale::major;
+                if (lines[job / 2].containsChar (';')) p.mask = (ScaleMask) lines[job / 2].fromFirstOccurrenceOf (";", false, false).getIntValue();
+                juce::String text ("time,voiced,out,target\n");
+                for (auto& m : follow (mono, sr, mixing, p).marks) text << juce::String (m.time / sr, 5) << "," << (m.voiced ? 1 : 0) << "," << juce::String (m.note, 3) << "," << m.target << "\n";
+                const auto name = file.getFileNameWithoutExtension(), way = juce::String (mixing ? "mixing" : "tracking");
+                out.getChildFile (name + "." + way + ".tuned.csv").replaceWithText (text);
+                p.retune = false;
+                text = "time,voiced,note\n";
+                for (auto& m : follow (mono, sr, mixing, p).marks) text << juce::String (m.time / sr, 5) << "," << (m.voiced ? 1 : 0) << "," << juce::String (m.note, 3) << "\n";
+                out.getChildFile (name + "." + way + ".csv").replaceWithText (text);
+
+                std::array<float, 64> block {}, left {}, right {};
+                {
+                    Tune lead;
+                    lead.prepare (sr, (int) (0.05 * sr));
+                    const int latency = (int) ((mixing ? 0.034 : 0.010) * sr), more = (int) ((mixing ? 0.012 : 0.006) * sr);
+                    lead.setLatency (latency, ! mixing);
+                    auto harmonies = std::make_unique<Harmonizer>();
+                    harmonies->prepare (sr);
+                    harmonies->setLatency (more);
+                    Harmonizer::Params hp;
+                    hp.on = true;
+                    hp.scale = p.scale;
+                    hp.mask = p.mask;
+                    hp.voices[0] = { true, 2, 0, 1.0f, 0.0f, 0.0f };
+                    p.on = p.retune = true;
+                    p.speed = 0.5f;
+                    text = "time,note\n";
+                    for (size_t at = 0; at + block.size() <= mono.size(); at += block.size())
+                    {
+                        std::copy_n (mono.data() + at, block.size(), block.data());
+                        float* const ch[] { block.data() };
+                        lead.process (ch, 1, (int) block.size(), p, true);
+                        harmonies->process (block.data(), (int) block.size(), lead.outputMarks(), 0, hp, 0, left.data(), right.data());
+                        text << juce::String (((double) at + 64.0 - latency - more) / sr, 5) << "," << juce::String (harmonies->meterNote[0].load(), 3) << "\n";
+                    }
+                    out.getChildFile (name + "." + way + ".third.csv").replaceWithText (text);
+                    p.on = false;
+                }
+
+                Tune tune;
+                tune.prepare (sr, (int) (0.05 * sr));
+                tune.setLatency ((int) ((mixing ? 0.034 : 0.010) * sr), ! mixing);
+                tune.keyFinder.start();
+                float* channels[] { block.data() };
+                size_t pos = 0;
+                for (; pos + block.size() <= mono.size() && tune.keyFinder.isListening(); pos += block.size())
+                {
+                    std::copy_n (mono.data() + pos, block.size(), block.data());
+                    tune.process (channels, 1, (int) block.size(), p, true);
+                }
+                tune.keyFinder.finish();
+                auto& line = keys[(size_t) job];
+                line << name << "," << way << "," << (tune.keyFinder.takeOutcome() == KeyFinder::Outcome::found ? 1 : 0) << "," << juce::String ((double) pos / sr, 1);
+                for (auto& k : tune.keyFinder.getAnswers()) line << "," << k.text() << "," << (k.isValid() ? (int) k.mask() : 0) << "," << k.likelihood;
+                line << "\n";
+            }
+        });
+    for (auto& t : threads) t.join();
+    juce::String all;
+    for (auto& k : keys) all << k;
+    out.getChildFile ("keys.csv").replaceWithText (all);
     return 0;
 }
 

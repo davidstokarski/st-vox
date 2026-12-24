@@ -268,8 +268,10 @@ void PitchTracker::analyse() noexcept
     loudest = juce::jmax (level, loudest - 4.0f * (float) (hop / fs));
     if (energy > 1.0e-10)                                      // -100 dB: silence
     {
-        // far below the voice so far: hum, a neighbour, the tail of the room
-        noVoice = kNoVoice - 0.03f * juce::jlimit (0.0f, 20.0f, loudest - 42.0f - level);
+        // The further below the voice so far, the clearer it has to be: soft singing is as regular as loud singing, breath and
+        // room are not (25 dB down a clarity of nearly 0.8 is needed). Far below it is hum, a neighbour, the tail of the room.
+        const float below = loudest - level;
+        noVoice = kNoVoice - 0.015f * juce::jlimit (0.0f, 26.0f, below - 12.0f) - 0.03f * juce::jlimit (0.0f, 20.0f, below - 42.0f);
 
         correlateAll();
         auto isPeak = [&] (int lag) { return nsdf[(size_t) lag] > 0.3f && nsdf[(size_t) lag] >= nsdf[(size_t) lag - 1] && nsdf[(size_t) lag] > nsdf[(size_t) lag + 1]; };

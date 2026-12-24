@@ -40,10 +40,14 @@ double weakestStart (double sampleRate, bool mixing);
 /** Finds the key of random songs, one per key and mode: phrases of a few notes that mostly end on the root chord, sung a little off
     pitch with slides and vibrato by somebody up to a third of a semitone flat or sharp. Then of songs without any key. */
 struct KeyScore { int songs = 0, answered = 0, sameNotes = 0, exact = 0, keyless = 0, keylessAnswered = 0; double seconds = 0.0; };
-KeyScore keysFound (bool mixing, int rounds, int seed);
+KeyScore keysFound (bool mixing, int rounds, int seed, double miss = 0.2);     // miss: how far off single notes are at most, in semitones
+
+/** Somebody holds a pitch halfway between two notes, trembling: how often in ten seconds the note chosen changes. */
+int changesBetweenNotes (int seed);
 
 int run (const juce::StringArray& args);
 int writeMarks (const juce::StringArray& args);
 int writeScenario (const juce::StringArray& args);
+int followClips (const juce::StringArray& args);
 
 } // namespace pitchbench
