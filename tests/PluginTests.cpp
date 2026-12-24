@@ -1248,6 +1248,15 @@ static void testSession()
 {
     std::cout << "State, presets, locks, voicings\n";
     auto p = makeProcessor();
+    {
+        // also in the texts that only this plug-in reads
+        auto typed = [&] (const juce::String& id, const char* text) { auto& prm = p->param (id); return prm.convertFrom0to1 (prm.getValueForText (text)); };
+        check (std::abs (typed (ids::reverbDecay, "2,5 s") - 2.5f) < 0.01f
+               && std::abs (typed (ids::reverbDecay, "1,200 ms") - 1.2f) < 0.01f
+               && std::abs (typed (ids::tuneFormant, "-3,5 st") + 3.5f) < 0.01f
+               && std::abs (typed (ids::refPitch, "442,5") - 442.5f) < 0.06f
+               && std::abs (typed (ids::outputGain, "3,5") - 3.5f) < 0.01f, "typed values take a decimal comma");
+    }
     juce::Random rng (4);
     for (auto* prm : p->getParameters()) prm->setValueNotifyingHost (rng.nextFloat());
     juce::MemoryBlock state;

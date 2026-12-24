@@ -180,7 +180,7 @@ namespace
 {
     using Range = juce::NormalisableRange<float>;
 
-    float number (const juce::String& s) { return s.retainCharacters ("-+.0123456789").getFloatValue(); }
+    float number (const juce::String& s, LoneComma lone = LoneComma::decimal) { return plainNumbers (s, lone).retainCharacters ("-+.0123456789").getFloatValue(); }
 
     /** A level whose lowest value means silence. */
     juce::AudioParameterFloatAttributes levelDb()
@@ -239,7 +239,7 @@ namespace
     {
         return juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction ([] (float v, int) { return juce::String (v, v < 10.0f ? 2 : 1) + " s"; })
-            .withValueFromStringFunction ([] (const juce::String& s) { return s.trim().endsWithIgnoreCase ("ms") ? number (s) * 0.001f : number (s); })
+            .withValueFromStringFunction ([] (const juce::String& s) { return s.trim().endsWithIgnoreCase ("ms") ? number (s, LoneComma::group) * 0.001f : number (s); })
             .withLabel ("s");
     }
 
