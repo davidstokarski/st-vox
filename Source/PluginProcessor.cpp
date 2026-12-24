@@ -597,6 +597,11 @@ void StVoxProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 juce::AudioProcessorEditor* StVoxProcessor::createEditor() { return new StVoxEditor (*this); }
 
 std::unique_ptr<juce::Component> StVoxProcessor::createStripView() { return std::make_unique<StripView> (*this); }
-int StVoxProcessor::getStripWidth (int height) const { return StripView::widthFor (height); }
+int StVoxProcessor::getStripWidth (int height) const { return st::CardView::widthFor (height, 1.1f, 6); }
+
+st::InstanceRegistry::Card StVoxProcessor::getCard() const
+{
+    return { "Vox", "M2 12.5H6M7 7.5H11M12 4.5H16M6 12.5L7 7.5M11 7.5L12 4.5", "vocal tune pitch " + getRootNames()[refs.root.getInt()] + " " + getScaleNames()[(int) getScale()] };
+}
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new StVoxProcessor(); }

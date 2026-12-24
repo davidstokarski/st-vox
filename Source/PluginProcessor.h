@@ -23,6 +23,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     std::unique_ptr<juce::Component> createStripView() override;
     int getStripWidth (int height) const override;
+    st::InstanceRegistry::Card getCard() const override;
 
     stvox::Engine& getEngine() noexcept { return engine; }
     const stvox::Engine& getEngine() const noexcept { return engine; }

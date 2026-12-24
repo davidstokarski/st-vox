@@ -8,6 +8,7 @@
 //   --sing <scenario> <note> <in.wav> [<shift> <ideal.wav> <shifted.wav>]   one of them as recordings
 //   --marks <in.wav> <out.csv> [tracking]        the pitch marks of a recording
 //   --paint-profile                              where a frame of the window goes: drawing operations, the whole window, each component
+#include <st_shell/testing/st_cards.h>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Voice.h"
@@ -1680,6 +1681,14 @@ static void testPopovers()
 }
 
 /** Nothing in the strip is cut off: every key, scale and reference pitch fits its place at full size. */
+/** The card in the multiview: every size, the knobs, the notes that are sung. */
+static void testCard()
+{
+    Window w (0);
+    w.play (1.0);
+    st::testing::checkCard (*w.p, [] (bool ok, const juce::String& what) { check (ok, what); });
+}
+
 static void testStripText()
 {
     Window w (0);
@@ -2017,6 +2026,7 @@ static void testEditor()
     testGestures();
     testPopovers();
     testStripText();
+    testCard();
     testHeldPeak();
     testFrameTime();
     Favorites::testStore = nullptr;
