@@ -63,6 +63,8 @@ void StripView::paintNotes (juce::Graphics& g, juce::Rectangle<float> r) const
     const float thick = juce::jmin (12.0f, row * 0.85f);
     juce::Path sung, heard, bars;
     bool open = false;
+    constexpr float leap = 4.0f;           // semitones: further apart is a new note (or a slip of the detector), not a slide
+    st::LevelHistory::Frame before { 0.0f, 0.0f, 0.0f, 0.0f };
     float barStart = 0.0f, barNote = 0.0f;
     auto closeBar = [&] (float x)
     {
@@ -79,9 +81,10 @@ void StripView::paintNotes (juce::Graphics& g, juce::Rectangle<float> r) const
         if (! sounds) { closeBar (x); open = false; continue; }
         if (! juce::exactlyEqual (barNote, frame.detDb)) { closeBar (x); barNote = frame.detDb; barStart = x; }
         const juce::Point<float> a (x, yOf (frame.inDb)), b (x, yOf (frame.outDb));
-        if (open) { sung.lineTo (a); heard.lineTo (b); }
+        if (open && std::abs (frame.inDb - before.inDb) < leap && std::abs (frame.outDb - before.outDb) < leap) { sung.lineTo (a); heard.lineTo (b); }
         else { sung.startNewSubPath (a); heard.startNewSubPath (b); }
         open = true;
+        before = frame;
     }
     closeBar ((float) right);
 
@@ -125,8 +128,13 @@ void StripView::paintPicture (juce::Graphics& g, juce::Rectangle<float> r, Mode 
     g.setGradientFill (juce::ColourGradient (t.bg1.withAlpha (0.55f), 0.0f, r.getY(), t.bg1.withAlpha (0.0f), 0.0f, r.getY() + 30.0f, false));
     g.fillRect (r.withHeight (30.0f));
     if (note.isNotEmpty())
-        st::card::text (g, note + "  " + st::card::signedText ((float) c, 0) + " ct", r.getRight() - (mode == Mode::open ? 30.0f : 12.0f), r.getBottom() - 9.0f, 12.0f,
+    {
+        const float edge = r.getRight() - (mode == Mode::open ? 30.0f : 12.0f);
+        g.setColour (t.bg1.withAlpha (0.78f));
+        g.fillRoundedRectangle (juce::Rectangle<float> (edge - 66.0f, r.getBottom() - 23.0f, 72.0f, 19.0f), 7.0f);
+        st::card::text (g, note + "  " + st::card::signedText ((float) c, 0) + " ct", edge, r.getBottom() - 9.0f, 12.0f,
                         t.text.withAlpha (0.4f + 0.6f * presence), juce::Justification::right);
+    }
 }
 
 st::CardView::Heading StripView::getHeading() const
