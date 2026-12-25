@@ -108,9 +108,13 @@ public:
     std::atomic<int> auditionBand { -1 }, soloVoices { 0 };
     /** The pitch display is on screen: follow the pitch even while Tune and the harmonies are off. */
     std::atomic<bool> watchPitch { false };
+    /** The same for the card in the multiview, which any number of windows can show: every frame of a card asks for one more
+        second, so the pitch is let go of by itself once no card is left. Message thread. */
+    void watchPitchForCard() noexcept { cardWatch.store ((int) fs, std::memory_order_relaxed); }
 
 private:
     double fs = 48000.0;
+    std::atomic<int> cardWatch { 0 };      // samples left; a lost countdown step does no harm
     Routing routing;
     int tuneLatency = 0, spectralLatency = 0, satLatency = 0, harmonyLatency = 0, totalLatency = 0;
     st::dsp::DelayLine leadDelay, dryDelay;

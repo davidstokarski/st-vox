@@ -18,6 +18,7 @@ juce::String StripView::keyText() const
 
 bool StripView::advance (double dt)
 {
+    proc.getEngine().watchPitchForCard();       // the notes show with Tune off too
     auto& tune = proc.getEngine().tune;
     const auto& history = tune.history;
     const auto written = history.getWritten();

@@ -1687,6 +1687,38 @@ static void testCard()
     Window w (0);
     w.play (1.0);
     st::testing::checkCard (*w.p, [] (bool ok, const juce::String& what) { check (ok, what); });
+
+    // a fresh ST Vox has Tune off: its card follows the voice all the same, and only while there is one
+    StVoxProcessor& p = *w.p;
+    for (auto& id : { ids::tuneOn, ids::doublerOn, ids::harmoniesOn }) setParam (p, id, 0.0f);
+    w.ed = nullptr;
+    w.owned.reset();
+    juce::MidiBuffer midi;
+    int pos = 0;
+    auto sung = [&] (double seconds, st::CardView* card)
+    {
+        const auto& history = p.getEngine().tune.history;
+        const auto from = history.getWritten();
+        for (int i = 0; i < (int) (seconds * 120.0); ++i)
+        {
+            juce::AudioBuffer<float> b (2, 400);
+            for (int s = 0; s < 400; ++s, pos = (pos + 1) % w.voice.getNumSamples()) for (int c = 0; c < 2; ++c) b.setSample (c, s, w.voice.getSample (c, pos));
+            p.processBlock (b, midi);
+            if (card != nullptr && i % 2 == 0) card->tick (1.0 / 60.0);
+        }
+        int notes = 0;
+        for (auto f = from; f < history.getWritten(); ++f) notes += history.read (f).inDb > 1.0f ? 1 : 0;
+        return (double) notes / (double) juce::jmax (1u, history.getWritten() - from);
+    };
+    sung (2.0, nullptr);
+    check (sung (2.0, nullptr) <= 0.0, "without a card, a display or Tune the pitch is followed for nothing");
+    auto strip = p.createStripView();
+    auto* card = dynamic_cast<st::CardView*> (strip.get());
+    const double shown = sung (3.0, card);
+    check (shown > 0.4, "the card shows no notes while Tune is off (" + juce::String (shown, 2) + ")");
+    strip.reset();
+    sung (1.5, nullptr);
+    check (sung (2.0, nullptr) <= 0.0, "the pitch is still followed after the card has gone");
 }
 
 static void testStripText()
