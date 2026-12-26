@@ -127,7 +127,7 @@ void StVoxEditor::paintBackground (juce::Graphics& g, juce::Rectangle<int> area)
     if (backdrop.isNull() || std::abs (pixelScale - backdropScale) > 0.01f)
     {
         backdropScale = pixelScale;
-        backdrop = juce::Image (juce::Image::RGB, juce::roundToInt ((float) full.getWidth() * pixelScale), juce::roundToInt ((float) full.getHeight() * pixelScale), false);
+        backdrop = juce::Image (juce::Image::RGB, juce::roundToInt ((float) full.getWidth() * pixelScale), juce::roundToInt ((float) full.getHeight() * pixelScale), true);   // (its last row may be half covered)
         juce::Graphics bg (backdrop);
         bg.addTransform (juce::AffineTransform::scale (pixelScale));
         style::paintBackdrop (bg, full.toFloat());
