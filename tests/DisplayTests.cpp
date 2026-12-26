@@ -318,9 +318,11 @@ struct TestWindow
                 where = where.isEmpty() ? juce::Rectangle<int> (i, row, 1, 1) : where.getUnion ({ i, row, 1, 1 });
             }
         if (count > 0) st::testing::saveDifference (kept, anew, where.getCentre(), "window");
+        rounding = st::testing::onlyRounding (count, kept, anew);
         return { most, count };
     }
     juce::Rectangle<int> where;                 // of the last difference
+    bool rounding = true;                       // the last difference was no more than that
 };
 }
 
@@ -366,7 +368,7 @@ void testWindow (const std::function<void (bool, const juce::String&)>& check)
                 const auto [most, count] = w.compare (whole ? 3 : 8);
                 worst = juce::jmax (worst, most);
                 ++states;
-                check (st::testing::onlyRounding (count, most) || (! whole && count <= 300 && most <= 32), name + ", " + what + ": " + juce::String (count) + " pixels differ by up to " + juce::String (most) + " in " + w.where.toString());
+                check (w.rounding || (! whole && count <= 300 && most <= 32), name + ", " + what + ": " + juce::String (count) + " pixels differ by up to " + juce::String (most) + " in " + w.where.toString());
                 w.play (4);                                 // what was let go of is kept again
             };
             // some frames for what glides, and the messages of the controls
