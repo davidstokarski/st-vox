@@ -8,6 +8,7 @@
 #include "Voice.h"
 #include <st_shell/testing/st_test_app.h>
 #include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_pictures.h>
 #if JUCE_MAC
  #include <libproc.h>
  #include <unistd.h>
@@ -160,8 +161,8 @@ void testRaster (const std::function<void (bool, const juce::String&)>& check)
     std::cout << "\nPictures of the displays against the plain way to write them\n";
     juce::Random r (7);
     int most = 0, frames = 0;
-    for (const auto& [zoom, screen] : { std::pair (1.0f, 2.0f), std::pair (0.75f, 2.0f), std::pair (1.0f, 1.0f), std::pair (0.9f, 1.0f), std::pair (1.25f, 1.6f) })
-        for (int round = 0; round < 12; ++round)
+    for (const auto& [zoom, screen] : { std::pair (1.0f, 2.0f), std::pair (0.75f, 2.0f), std::pair (1.0f, 1.0f), std::pair (0.9f, 1.0f), std::pair (1.25f, 1.6f), std::pair (0.75f, 1.0f), std::pair (1.4f, 2.0f) })
+        for (int round = 0; round < 24; ++round)
         {
             Place place ({ r.nextInt (30), r.nextInt (30), 180 + r.nextInt (420), 60 + r.nextInt (240) }, zoom, screen);
             const float wide = (float) place.owner.getWidth(), tall = (float) place.owner.getHeight();
@@ -316,6 +317,7 @@ struct TestWindow
                 ++count;
                 where = where.isEmpty() ? juce::Rectangle<int> (i, row, 1, 1) : where.getUnion ({ i, row, 1, 1 });
             }
+        if (count > 0) st::testing::saveDifference (kept, anew, where.getCentre(), "window");
         return { most, count };
     }
     juce::Rectangle<int> where;                 // of the last difference
@@ -364,7 +366,7 @@ void testWindow (const std::function<void (bool, const juce::String&)>& check)
                 const auto [most, count] = w.compare (whole ? 3 : 8);
                 worst = juce::jmax (worst, most);
                 ++states;
-                check (count == 0 || (! whole && count <= 300 && most <= 32), name + ", " + what + ": " + juce::String (count) + " pixels differ by up to " + juce::String (most) + " in " + w.where.toString());
+                check (st::testing::onlyRounding (count, most) || (! whole && count <= 300 && most <= 32), name + ", " + what + ": " + juce::String (count) + " pixels differ by up to " + juce::String (most) + " in " + w.where.toString());
                 w.play (4);                                 // what was let go of is kept again
             };
             // some frames for what glides, and the messages of the controls

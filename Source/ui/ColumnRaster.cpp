@@ -100,7 +100,10 @@ void ColumnRaster::Layer::open (juce::Image::BitmapData::ReadWriteMode mode)
 
 bool ColumnRaster::begin (juce::Graphics& g, const juce::Component& owner)
 {
-    const float wanted = juce::jlimit (1.0f, 2.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const float screen = g.getInternalContext().getPhysicalPixelScaleFactor(), wanted = juce::jlimit (1.0f, 2.0f, screen);
+    // drawn smaller or larger than it is (a small window on plain pixels, a large one on fine ones) a part of it would not always
+    // fall quite where all of it does
+    inOnePiece = std::abs (screen - wanted) > 0.001f;
     auto sixteenth = [] (float v) { const float f = std::round (v * 16.0f) / 16.0f; return f >= 1.0f ? 0.0f : f; };
     const auto exact = pixelPhase (owner, wanted);
     const juce::Point<float> where (sixteenth (exact.x), sixteenth (exact.y));
@@ -163,7 +166,7 @@ void ColumnRaster::moving (float top, float bottom, float left, float right)
     int r0 = juce::jlimit (0, height, (int) std::floor (toY (top))), r1 = juce::jlimit (0, height, (int) std::ceil (toY (bottom)));
     l.c0 = juce::jlimit (0, width, (int) std::floor (left * scale + phase.x)) / tile * tile;
     l.c1 = juce::jmin (width, (juce::jlimit (0, width, (int) std::ceil (right * scale + phase.x)) + tile - 1) / tile * tile);
-    if (wholePicture) { r0 = l.c0 = 0; r1 = height; l.c1 = width; }
+    if (wholePicture || inOnePiece) { r0 = l.c0 = 0; r1 = height; l.c1 = width; }
     if (r1 <= r0 || l.c1 <= l.c0)
     {
         l.r0 = l.r1 = l.c0 = l.c1 = l.across = 0;
@@ -212,7 +215,7 @@ void ColumnRaster::draw (juce::Graphics& g)
 {
     shown = true;
     juce::Graphics::ScopedSaveState state (g);
-    g.addTransform (juce::AffineTransform::translation (-phase.x, -phase.y).scaled (1.0f / scale));
+    g.addTransform (juce::AffineTransform::translation (st::paint::pastThePixel - phase.x, st::paint::pastThePixel - phase.y).scaled (1.0f / scale));
     g.setOpacity (1.0f);
     const auto part = juce::Rectangle<int>::leftTopRightBottom (front.c0, front.r0, front.c1, front.r1);
     if (groundReady)

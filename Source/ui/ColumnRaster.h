@@ -98,6 +98,7 @@ private:
     std::vector<float> groundKey;
     bool groundReady = false;                      // `base` holds the ground
     bool dirty = true, shown = false;
+    bool inOnePiece = false;                       // everything moves
 
     int width = 0, height = 0;
     float scale = 0.0f;

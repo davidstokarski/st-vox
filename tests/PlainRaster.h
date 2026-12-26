@@ -85,7 +85,7 @@ inline void ColumnRaster::draw (juce::Graphics& g)
 {
     data.reset();
     juce::Graphics::ScopedSaveState state (g);
-    g.addTransform (juce::AffineTransform::translation (-phase.x, -phase.y).scaled (1.0f / scale));
+    g.addTransform (juce::AffineTransform::translation (st::paint::pastThePixel - phase.x, st::paint::pastThePixel - phase.y).scaled (1.0f / scale));
     g.setOpacity (1.0f);
     g.drawImageAt (image, 0, 0);
 }

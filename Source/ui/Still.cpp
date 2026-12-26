@@ -43,7 +43,7 @@ void StillPicture::paint (juce::Graphics& g, const juce::Component& owner, juce:
         draw (into);
     }
     g.setOpacity (1.0f);
-    g.drawImageTransformed (image, place.inverted());
+    g.drawImageTransformed (image, juce::AffineTransform::translation (st::paint::pastThePixel, st::paint::pastThePixel).followedBy (place.inverted()));
 }
 
 bool StillImage::invalidate (const juce::Rectangle<int>& area)
@@ -97,7 +97,7 @@ void StillImage::paint (juce::Graphics& g)
     }
     const juce::Graphics::ScopedSaveState state (g);
     g.setColour (juce::Colours::black.withAlpha (owner.getAlpha()));
-    g.addTransform (juce::AffineTransform::translation (-phase.x, -phase.y).scaled (1.0f / scale));
+    g.addTransform (juce::AffineTransform::translation (st::paint::pastThePixel - phase.x, st::paint::pastThePixel - phase.y).scaled (1.0f / scale));
     g.drawImageAt (image, 0, 0);
 }
 
