@@ -1,53 +1,8 @@
 #pragma once
-#include "Common.h"
+#include "ColumnRaster.h"
 
 namespace stvox
 {
-
-/** The moving part of a display, written straight into one opaque image at the screen's resolution. Every line, fill and
-    glow in it is a function of x (one y per pixel column), so a dozen soft threads cost a fraction of what stroking paths
-    would. All coordinates are those of the component; the image always covers it whole. */
-class ColumnRaster
-{
-public:
-    using Columns = std::vector<float>;
-
-    /** The picture has changed: the next begin() asks for a new one. */
-    void invalidate() noexcept { dirty = true; }
-    /** Returns true if the picture has to be written (backdrop() first). */
-    bool begin (juce::Graphics&, const juce::Component& owner);
-    /** Shows the picture. */
-    void draw (juce::Graphics&);
-
-    int size() const noexcept { return width; }
-    float xAt (int column) const noexcept { return ((float) column + 0.5f - phase.x) / scale; }
-    float pixel() const noexcept { return 1.0f / scale; }
-
-    /** One opaque colour per row: `plain` left of `from`, `rows` right of it. */
-    void backdrop (const std::function<juce::Colour (float y)>& plain, float from = 0.0f, const std::function<juce::Colour (float y)>& rows = {});
-    /** Fills between two lines; the opacity goes from a0 at y0 to a1 at y1. `across` = opacity per column, 0 = a gap. */
-    void body (const Columns& top, const Columns& bottom, juce::Colour, float a0, float y0, float a1, float y1, const Columns& across);
-    void line (const Columns& y, float thickness, juce::Colour, float alpha, const Columns& across);
-    /** A soft light along a line. */
-    void glow (const Columns& y, float thickness, float blur, juce::Colour, float alpha, const Columns& across);
-    /** A rounded bar with a fine edge. */
-    void bar (juce::Rectangle<float>, float radius, juce::Colour, float fill, float edge, const Columns& across);
-    /** An upright hairline that fades towards both ends. */
-    void upright (float x, float y0, float y1, float alpha);
-
-private:
-    juce::Image image;
-    std::unique_ptr<juce::Image::BitmapData> data;
-    int width = 0, height = 0;
-    float scale = 0.0f;
-    juce::Point<float> phase;                      // where the component starts between two device pixels
-    bool dirty = true;
-    Columns a, b, softA, softB, rowOpacity;        // scratch
-    std::vector<float> cells, cellScratch;
-
-    float toY (float y) const noexcept { return y * scale + phase.y; }
-    void place (const Columns& from, Columns& to, Columns& soft, const Columns& across) const;
-};
 
 /** The large live picture of a correction module, across the whole window above the cards. Its graph stays above `floor`,
     just over the lower edge. Only the visible one is ticked. */
@@ -57,21 +12,32 @@ public:
     explicit Display (StVoxProcessor& p) : proc (p) { setOpaque (true); }
     virtual void tick (double dt) = 0;
     /** Called when the display is shown / hidden. */
-    virtual void shown (bool) {}
+    virtual void shown (bool visible) { if (! visible) { raster.release(); releasePictures(); } }
     void setFloor (float y) { floor = y; resized(); refresh(); }
+    /** For tests: draws everything anew, without anything that was kept. */
+    void forgetPictures() { raster.release(); releasePictures(); refresh(); }
+    ColumnRaster& getRaster() noexcept { return raster; }
 
 protected:
     StVoxProcessor& proc;
     float floor = 380.0f;
     ColumnRaster raster;
 
-    /** Something in the picture moved. */
+    /** Writes the picture: ground, what moves, end. */
+    virtual void render() = 0;
+    virtual void releasePictures() {}
+    /** Something in the picture changed: all of it is drawn again. */
     void refresh() { raster.invalidate(); repaint(); }
-    /** True if what the picture depends on is not what it was the last time. */
-    bool changed (std::initializer_list<float> state);
+    /** What moves has moved, nothing else changed: only the part it lies in is drawn again. */
+    void repaintMoving();
+    /** Draws the picture. */
+    void paintRaster (juce::Graphics&);
+    /** True if a group of values is not what it was the last time. */
+    bool changed (std::initializer_list<float> state, int group = 0);
 
 private:
-    std::vector<float> lastState;
+    std::array<std::vector<float>, 3> lastState;
+    int unseen = 0;                          // pictures written since the last one that was drawn
 };
 
 //==============================================================================
@@ -92,9 +58,16 @@ private:
     st::HistoryReader reader;
     st::SmoothScroll scroll;
     st::Animated centre, presence;
+    float middle = 59.0f;               // the note in the middle of the picture: the centre, in steps too small to see
     juce::String note;
     float tagY = 0.0f;                  // where the name of the sung note stands
     int hoverNote = -1;
+    int64_t lastVoiced = -1;            // the newest frame with a voice in it
+    bool traces = false;                // is there any voice in the picture
+    juce::Rectangle<int> lastTag;       // the note at the head of the traces, as it was drawn last
+    float lastTagY = 0.0f, tagPresence = 0.0f;
+    juce::String lastNote;
+    StillPicture keys;
     static constexpr float keyWidth = 63.0f, rows = 17.0f, tagWidth = 64.0f;
 
     struct Bar { float x0, x1; int note; };
@@ -102,11 +75,17 @@ private:
     std::vector<float> runSung, runTuned, smooth;
     ColumnRaster::Columns sung, tuned, high, low, across;
 
-    void render (bool on);
+    void render() override;
+    void releasePictures() override { keys.release(); }
     void paintKeys (juce::Graphics&) const;
+    /** The key that is being sung, or -1. */
+    int soundingKey() const { return presence.current > 0.02f ? proc.getEngine().tune.meterTarget.load() : -1; }
+    double framesPerPixel() const { return 6.0 * reader.getFrameRate() / (double) ((float) getWidth() - tagWidth - keyWidth - 8.0f); }
+    juce::Rectangle<int> keyArea() const { return { 0, 0, (int) keyWidth + 1, getHeight() }; }
+    juce::Rectangle<float> tag() const { return juce::Rectangle<float> (39.9f, 20.6f).withCentre ({ (float) getWidth() - tagWidth + 29.6f, juce::jlimit (16.0f, floor - 4.0f, tagY) }); }
 
     float rowHeight() const { return (floor - 10.0f) / rows; }
-    float yOf (float midi) const { return 10.0f + (floor - 10.0f) * 0.5f - (midi - centre.current) * rowHeight(); }
+    float yOf (float midi) const { return 10.0f + (floor - 10.0f) * 0.5f - (midi - middle) * rowHeight(); }
     int noteAt (juce::Point<float>) const;
 };
 
@@ -139,9 +118,19 @@ private:
     struct Point { float in, out, gain; };
     std::vector<Point> points, slopes;
     ColumnRaster::Columns in, out, gain, across, gainAcross, plain, worked, line, edge;
+    st::LevelHistory::Frame lastLevel;       // the history as it is drawn: the level it has now, and since when
+    int64_t levelSince = 0;
+    bool still = false;                      // the same level from edge to edge: scrolling doesn't show
+    std::array<StillPicture, 2> grips;
+    StillPicture numbers, ribbonBack, ribbonFront, offTag;
 
     bool sample();
-    void render (const EngineSettings&, bool on);
+    void render() override;
+    void releasePictures() override;
+    bool isOnNow (const EngineSettings&) const;
+    /** Follows the history. Returns true if what it looks like is the same as in the frame before. */
+    bool standsStill (int fresh);
+    void paintRibbon (juce::Graphics&, const EngineSettings&);
 
     struct Line { float db; juce::String text; bool strong; };
     std::vector<Line> lines() const;
@@ -166,6 +155,7 @@ public:
     ~SpectrumDisplay() override;
     void tick (double dt) override;
     void shown (bool) override;
+    void resized() override;
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
@@ -194,6 +184,7 @@ private:
     float sweep = 0.0f;
     std::array<float, Shape::kDynBands> dyn {};
     float live = 0.0f;                         // saturation: peak level of the voice
+    static constexpr float seenFrom = 0.003f;  // the level from which it is drawn
     uint32_t lastPosition = 0;
 
     juce::Rectangle<float> plot() const { return { 0.0f, 26.0f, (float) getWidth(), floor - 26.0f - 16.0f }; }
@@ -205,22 +196,36 @@ private:
     juce::Rectangle<float> listenButton (const EngineSettings&) const;
     int bandAt (juce::Point<float>) const;
     using Columns = ColumnRaster::Columns;
-    Columns across, level, zero, curveY, other, threads;
+    Columns across, level, zero, curveY, other, threads, behind, sides, dots, voiceY, targetY;
     bool curveStale = true;
-    std::vector<float> samples;
+    std::vector<float> samples, curvesOf;      // curvesOf: what the curves of Shape were worked out from
+    float busiest = 0.0f;                      // Shape: how much Dynamics does right now
+    StillPicture hertz, decibels, legend, hint, boxBack, boxFront, cutHandle, cutTag;
+    std::array<StillPicture, eqband::count> bandPictures;
 
-    void render (const EngineSettings&, bool on);
+    void render() override;
+    void releasePictures() override;
+    bool isOnNow (const EngineSettings&) const;
+    bool hasLowCut (const EngineSettings& s) const { return s.sat.lowCut > 20.5f || hover == 0 || dragged == 0; }
     void renderSpectrum (const EngineSettings&, bool on);
-    void renderShape (const EngineSettings&, bool on);
-    void renderEq (const EngineSettings&, bool on);
+    void prepareShape (const EngineSettings&);
+    void renderShape (bool on);
+    /** Returns true if the band in hand does something on its own. */
+    bool prepareEq (const EngineSettings&);
+    void renderEq (bool on, bool own);
     /** A curve and what lies between it and 0 dB: fill, two threads, glow and line. */
     void renderCurve (const Columns&, juce::Colour, float strength);
     void readSpectrum (const st::SpectrumAnalyzer&, Columns&) const;
     void curve (const std::function<float (double hz)>& db, Columns&);
-    void paintGrid (juce::Graphics&, bool gains) const;
-    void paintShape (juce::Graphics&) const;
-    void paintEq (juce::Graphics&) const;
-    void paintSaturation (juce::Graphics&) const;
+    void paintGrid (juce::Graphics&, bool gains);
+    void paintShape (juce::Graphics&);
+    void paintEq (juce::Graphics&);
+    void paintBand (juce::Graphics&, const EngineSettings&, int band, bool crossed) const;
+    void paintSaturation (juce::Graphics&);
+    /** Shape: how far it has listened. */
+    juce::Rectangle<float> progressBar() const { return juce::Rectangle<float> (260.0f, 4.0f).withCentre ({ (float) getWidth() * 0.5f, 40.0f + (floor - 80.0f) * 0.5f + 38.0f }); }
+    /** Saturation: the box with the transfer curve. */
+    juce::Rectangle<float> box() const { const float size = juce::jmin (270.0f, (float) getHeight() - 52.0f); return juce::Rectangle<float> (size, size).withPosition ((float) getWidth() - size - 18.0f, 32.0f); }
     void showBandMenu (int band);
     void stopListening();
 };

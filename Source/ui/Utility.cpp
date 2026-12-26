@@ -160,12 +160,10 @@ void SectionTabs::mouseDoubleClick (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-bool UprightMeter::Held::update (float now, float dt)
+void UprightMeter::Held::update (float now, float dt)
 {
-    const float before = db;
     if (now >= db) { db = now; age = 0.0f; }
     else if ((age += dt) > 1.2f) db = juce::jmax (now, db - 24.0f * dt);
-    return std::abs (db - before) > 0.05f;
 }
 
 void UprightMeter::update (float left, float right, double dt)
@@ -175,8 +173,12 @@ void UprightMeter::update (float left, float right, double dt)
     {
         for (auto [m, held, db] : { std::tuple<Ballistics*, Held*, float> { &a, &peakA, left }, { &b, &peakB, right } })
         {
-            const bool level = m->update (db, dt), peak = held->update (m->db, (float) dt);
-            moved = moved || level || peak;
+            // only what can be seen: below its lower end the level goes on falling
+            const float level = m->db, peak = held->db;
+            m->update (db, dt);
+            held->update (m->db, (float) dt);
+            auto differs = [] (float x, float y) { return std::abs (juce::jmax (lowest, x) - juce::jmax (lowest, y)) > 0.05f; };
+            moved = moved || differs (level, m->db) || differs (peak, held->db);
         }
     }
     else
@@ -194,7 +196,7 @@ void UprightMeter::paint (juce::Graphics& g)
     auto r = getLocalBounds().toFloat();
     if (kind == Kind::level)
     {
-        constexpr float w = 4.8f, lo = -54.0f;
+        constexpr float w = 4.8f, lo = lowest;
         for (int i = 0; i < 2; ++i)
         {
             const auto& m = i == 0 ? a : b;
@@ -224,13 +226,16 @@ void UprightMeter::paint (juce::Graphics& g)
         g.setColour (style::reductionColour().withAlpha (juce::jmin (1.0f, n * 30.0f)));
         g.fillRoundedRectangle (bar.withHeight (juce::jmax (bar.getWidth(), bar.getHeight() * n)), 2.75f);
     }
-    g.setFont (st::fonts::medium (10.4f));
-    g.setColour (t.textFaint);
-    for (int db : { 0, 3, 6, 12 })
+    numbers.paint (g, *this, getLocalBounds(), {}, [&] (juce::Graphics& into)
     {
-        const float y = bar.getY() + 3.4f + (bar.getHeight() - 8.3f) * (float) db / 12.0f;
-        g.drawText (juce::String (db), juce::Rectangle<float> (14.0f, 12.0f).withCentre ({ r.getX() + 9.5f, y }), juce::Justification::centred, false);
-    }
+        into.setFont (st::fonts::medium (10.4f));
+        into.setColour (t.textFaint);
+        for (int db : { 0, 3, 6, 12 })
+        {
+            const float y = bar.getY() + 3.4f + (bar.getHeight() - 8.3f) * (float) db / 12.0f;
+            into.drawText (juce::String (db), juce::Rectangle<float> (14.0f, 12.0f).withCentre ({ r.getX() + 9.5f, y }), juce::Justification::centred, false);
+        }
+    });
 }
 
 //==============================================================================
@@ -382,7 +387,7 @@ namespace
 }
 
 UtilityBar::UtilityBar (StVoxProcessor& p)
-    : tabs (p), proc (p),
+    : tabs (p), ground (*this), proc (p),
       input (valueKnob (p, ids::inputGain, "Input", "Input gain. Aim for peaks around -12 dB on the meter beside it.")),
       ceiling (valueKnob (p, ids::limiter, "Limiter", "Ceiling of the limiter")),
       output (valueKnob (p, ids::outputGain, "Output", "Output gain, after the limiter")),
@@ -398,19 +403,21 @@ UtilityBar::UtilityBar (StVoxProcessor& p)
     keys.setMinimal (true);
     keys.onClick = [this] { if (onEditScale) onEditScale(); };
     progress.onShowAnswers = keys.onClick;
-    for (juce::Component* c : { (juce::Component*) &tabs, (juce::Component*) input.get(), (juce::Component*) ceiling.get(), (juce::Component*) output.get(), (juce::Component*) &inMeter,
-                                (juce::Component*) &outMeter, (juce::Component*) &limitMeter, (juce::Component*) &mode, (juce::Component*) &monitoring, (juce::Component*) &reference,
-                                (juce::Component*) &root, (juce::Component*) &scale, (juce::Component*) &keys, (juce::Component*) &limiterOn })
-        addAndMakeVisible (c);
+    StillImage::keep (ground);
+    addAndMakeVisible (ground);
+    for (juce::Component* c : { (juce::Component*) &tabs, (juce::Component*) input.get(), (juce::Component*) ceiling.get(), (juce::Component*) output.get(), (juce::Component*) &mode,
+                                (juce::Component*) &monitoring, (juce::Component*) &reference, (juce::Component*) &root, (juce::Component*) &scale, (juce::Component*) &keys, (juce::Component*) &limiterOn })
+        ground.addAndMakeVisible (c);
+    for (auto* m : { &inMeter, &outMeter, &limitMeter }) addAndMakeVisible (m);
     addAndMakeVisible (ear);
     addChildComponent (progress);
     static constexpr Lock order[] = { Lock::input, Lock::inputMode, Lock::monitoring, Lock::key, Lock::limiter, Lock::output };
     for (size_t i = 0; i < locks.size(); ++i)
     {
         locks[i] = std::make_unique<LockButton> (p, order[i]);
-        addChildComponent (*locks[i]);
+        ground.addChildComponent (*locks[i]);
     }
-    for (auto* b : { &monitoringForAll, &keyForAll }) { b->setMinimal (true); addChildComponent (b); }
+    for (auto* b : { &monitoringForAll, &keyForAll }) { b->setMinimal (true); ground.addChildComponent (b); }
     monitoringForAll.onClick = [this] { proc.copyToAllInstances (Lock::monitoring); };
     keyForAll.onClick = [this] { proc.copyToAllInstances (Lock::key); };
 }
@@ -453,7 +460,7 @@ void UtilityBar::tick (double dt)
     if (! juce::exactlyEqual (shown.current, shown.target)) { shown.tick (dt, 14.0f); showTools(); }
 }
 
-void UtilityBar::paint (juce::Graphics& g)
+void UtilityBar::paintGround (juce::Graphics& g)
 {
     g.setColour (st::Theme::get().bg1.withAlpha (0.55f));
     g.fillRect (getLocalBounds());
@@ -473,6 +480,7 @@ void UtilityBar::paint (juce::Graphics& g)
 
 void UtilityBar::resized()
 {
+    ground.setBounds (getLocalBounds());
     dividers.clear();
     const int top = 10, w = getWidth(), edge = 18, gap = 13;                // gap: on both sides of a divider
     const int knobTop = 25, knobHeight = 62;

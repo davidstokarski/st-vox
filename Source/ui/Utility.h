@@ -1,5 +1,6 @@
 #pragma once
 #include "Controls.h"
+#include "Still.h"
 
 namespace stvox
 {
@@ -49,7 +50,9 @@ public:
 
 private:
     const Kind kind;
-    struct Held { float db = -100.0f, age = 0.0f; bool update (float now, float dt); };
+    static constexpr float lowest = -54.0f;             // the lower end of the level meter
+    StillPicture numbers;
+    struct Held { float db = -100.0f, age = 0.0f; void update (float now, float dt); };
     Ballistics a, b;
     Held peakA, peakB;
     float reduction = 0.0f;
@@ -125,10 +128,18 @@ public:
     /** Snapshots: shows what is hidden until the mouse is over the bar. */
     void reveal() { shown.snap (1.0f); revealed = true; }
 
-    void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
+    /** Everything but the meters and what moves while it listens for the key: kept as an image. */
+    struct Ground : juce::Component
+    {
+        explicit Ground (UtilityBar& b) : bar (b) { setInterceptsMouseClicks (false, true); }
+        void paint (juce::Graphics& g) override { bar.paintGround (g); }
+        UtilityBar& bar;
+    } ground;
+    void paintGround (juce::Graphics&);
+
     StVoxProcessor& proc;
     std::unique_ptr<st::Knob> input, ceiling, output;
     bool started = false;                       // the meters have been read once

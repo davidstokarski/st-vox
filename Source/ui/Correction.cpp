@@ -400,17 +400,20 @@ ModuleCard::ModuleCard (StVoxProcessor& p, Module m, SpectrumDisplay* eq)
     // what stands still is drawn once
     face.setInterceptsMouseClicks (false, false);
     for (auto* c : std::initializer_list<juce::Component*> { &face, &mini, &power, &more }) c->setBufferedToImage (true);
-    addAndMakeVisible (face);
+    StillImage::keep (plate);
+    plate.setInterceptsMouseClicks (false, true);
+    addAndMakeVisible (plate);
     addAndMakeVisible (mini);
+    plate.addAndMakeVisible (face);
     for (auto& h : list)
     {
         heroes.push_back (std::make_unique<FillSlider> (p, h.id, h.label, h.tip));
         heroes.back()->setBufferedToImage (true);
-        addChildComponent (*heroes.back());
+        plate.addChildComponent (*heroes.back());
     }
     heroes.front()->setVisible (true);
-    addAndMakeVisible (power);
-    addAndMakeVisible (clip);
+    plate.addAndMakeVisible (power);
+    plate.addAndMakeVisible (clip);
     detail->setBufferedToImage (true);          // fades as one picture
     clip.addAndMakeVisible (*detail);
     clip.setVisible (false);
@@ -484,6 +487,7 @@ bool ModuleCard::tick (double dt, bool onScreen)
 
 void ModuleCard::resized()
 {
+    plate.setBounds (getLocalBounds());
     face.setBounds (getLocalBounds());
     const auto r = getBox().toNearestInt();
     power.setBounds (r.getX() + closedWidth - inset - 29, r.getY() + 8, 31, 20);

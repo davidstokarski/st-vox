@@ -7,15 +7,19 @@
 //   --bench [scenarios] [--all]                  how well difficult voices are followed and transposed, in numbers (PitchBench.cpp)
 //   --sing <scenario> <note> <in.wav> [<shift> <ideal.wav> <shifted.wav>]   one of them as recordings
 //   --marks <in.wav> <out.csv> [tracking]        the pitch marks of a recording
+//   --load [options]                             what the open window costs while it plays (options: st_load.h; --page <name> for one page, silent too)
+//   --raster-cost                                what the parts of a display's picture cost, now and the plain way
 //   --paint-profile                              where a frame of the window goes: drawing operations, the whole window, each component
 #include <st_shell/testing/st_cards.h>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Voice.h"
 #include "PitchBench.h"
+#include "DisplayTests.h"
 #include <st_shell/testing/st_test_app.h>
 #include <map>
 #include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_load.h>
 #include <typeinfo>
 #if ! JUCE_WINDOWS
  #include <cxxabi.h>
@@ -2118,6 +2122,22 @@ static void renderFile (const juce::StringArray& args)
 int main (int argc, char** argv)
 {
     juce::StringArray args (argv + 1, argc - 1);
+    if (args.contains ("--load"))
+    {
+        // processor time while it plays, as a DAW's meter shows it (options: st_load.h)
+        juce::ScopedJuceInitialiser_GUI gui;
+        StVoxProcessor p;
+        // every page somebody leaves open; `--page <name>` measures one of them silent as well
+        std::vector<std::pair<juce::String, std::function<void()>>> pages;
+        const char* const names[] = { "tune", "gate", "shape", "de-esser", "eq", "compressor", "saturation" };
+        for (int m = 0; m < (int) std::size (names); ++m)
+            pages.push_back ({ names[m], [&p, m] { p.uiState.setProperty ("section", 0, nullptr); p.uiState.setProperty ("module", m, nullptr); } });
+        pages.push_back ({ "harmonies", [&p] { p.uiState.setProperty ("section", 1, nullptr); } });
+        pages.push_back ({ "effects", [&p] { p.uiState.setProperty ("section", 2, nullptr); } });
+        const auto page = args.contains ("--page") ? args[args.indexOf ("--page") + 1] : juce::String();
+        for (auto& [name, open] : pages) if (name == page) open();
+        return st::runLoadTool (p, args, page.isEmpty() ? pages : decltype (pages)());
+    }
     if (args.contains ("--snapshot")) return runSnapshots (argc, argv);
     juce::ScopedJuceInitialiser_GUI gui;
     if (args.contains ("--state-compat")) { args.removeString ("--state-compat"); return runStateCompat (args) == 0 ? 0 : 1; }
@@ -2126,6 +2146,7 @@ int main (int argc, char** argv)
     if (args.contains ("--sing")) { args.removeString ("--sing"); return pitchbench::writeScenario (args); }
     if (args.contains ("--marks")) { args.removeString ("--marks"); return pitchbench::writeMarks (args); }
     if (args.contains ("--clips")) { args.removeString ("--clips"); return pitchbench::followClips (args); }
+    if (args.contains ("--raster-cost")) { printRasterCost(); return 0; }
     if (args.contains ("--paint-profile"))
     {
         juce::PropertySet stars;
@@ -2183,6 +2204,8 @@ int main (int argc, char** argv)
     if (wanted ("session")) testSession();
     if (wanted ("presets")) testPresets();
     if (wanted ("browser")) testBrowser();
+    if (wanted ("raster")) testRaster (check);
+    if (wanted ("window")) testWindow (check);
     if (wanted ("ui")) testUi();
     if (wanted ("editor")) testEditor();
     if (wanted ("cpu")) testCpu();

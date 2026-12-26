@@ -95,6 +95,7 @@ struct Snapshotter : juce::Timer
             p.applyPendingChanges();
             ed.reset (p.createEditor());
             ed->setSize (juce::roundToInt ((float) StVoxEditor::designWidth * job.scale), juce::roundToInt ((float) StVoxEditor::designHeight * job.scale));
+            if (auto* e = dynamic_cast<StVoxEditor*> (ed.get())) e->driveFramesManually();       // the same picture in every run
             feed (p, 600, 512, job.midi);
             p.storeShapeAnalysis();
             ticks = 0;
@@ -102,10 +103,13 @@ struct Snapshotter : juce::Timer
         }
 
         feed (p, 2, 400);
+        if (auto* e = dynamic_cast<StVoxEditor*> (ed.get())) e->stepFrame (800.0 / 48000.0);
         if (! opened && ticks > 6 && jobs[index].afterOpen)
             if (auto* e = dynamic_cast<StVoxEditor*> (ed.get())) { jobs[index].afterOpen (*e); opened = true; }
 
-        if (++ticks > jobs[index].ticks)
+        // drawn a few times over: what is kept from one frame to the next is in the picture as well
+        if (++ticks > jobs[index].ticks - 5 && ticks <= jobs[index].ticks) ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+        if (ticks > jobs[index].ticks)
         {
             if (auto* e = dynamic_cast<StVoxEditor*> (ed.get()); e != nullptr && jobs[index].justBefore) jobs[index].justBefore (*e);
             auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
@@ -241,7 +245,7 @@ struct SnapshotApp : juce::JUCEApplicationBase
         add ({ [=, &p] { preset ("Polished Pop"); p.startShapeAnalysis(); }, "docs_screenshot", 1.0f, Section::correction, Module::tune });
         add ({ [=] { preset ("Full Triad"); }, "docs_harmonies", 1.0f, Section::harmonies });
         add ({ [=] { preset ("Polished Pop"); }, "docs_effects", 1.0f, Section::effects });
-        snap->startTimerHz (60);
+        snap->startTimer (4);
     }
 };
 

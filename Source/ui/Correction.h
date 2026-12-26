@@ -113,6 +113,7 @@ private:
         ModuleCard& card;
     } inside;
 
+    juce::Component plate;                                 // all but the miniature: kept as an image
     StVoxProcessor& proc;
     const style::Module module;
     TogglePill power;
@@ -128,7 +129,7 @@ private:
 
     void paintFace (juce::Graphics&) const;
     juce::Rectangle<float> getBox() const { return getLocalBounds().toFloat().reduced ((float) pad); }
-    bool isBackground (const juce::MouseEvent& e) const { return e.eventComponent == this || e.eventComponent == &clip || e.eventComponent == detail.get(); }
+    bool isBackground (const juce::MouseEvent& e) const { return e.eventComponent == this || e.eventComponent == &plate || e.eventComponent == &clip || e.eventComponent == detail.get(); }
     juce::Identifier moreKey() const { return juce::Identifier ("more_" + juce::String ((int) module)); }
 };
 
