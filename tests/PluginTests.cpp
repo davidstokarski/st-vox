@@ -2136,6 +2136,17 @@ int main (int argc, char** argv)
         pages.push_back ({ "effects", [&p] { p.uiState.setProperty ("section", 2, nullptr); } });
         const auto page = args.contains ("--page") ? args[args.indexOf ("--page") + 1] : juce::String();
         for (auto& [name, open] : pages) if (name == page) open();
+        if (args.contains ("--scale-open"))       // with the scale's popover open
+        {
+            p.setPlayConfigDetails (2, 2, 48000.0, 512);
+            p.prepareToPlay (48000.0, 512);
+            st::LoadTest load (p);
+            load.prepareEditor = [] (juce::AudioProcessorEditor& e) { if (auto* editor = dynamic_cast<StVoxEditor*> (&e)) editor->openScaleEditor(); };
+            load.run ("scale open, playing", true, true);
+            load.run ("scale open, silent", true, false);
+            load.close();
+            return 0;
+        }
         return st::runLoadTool (p, args, page.isEmpty() ? pages : decltype (pages)());
     }
     if (args.contains ("--snapshot")) return runSnapshots (argc, argv);
