@@ -5,14 +5,45 @@ namespace stvox
 
 juce::Point<float> pixelPhase (const juce::Component& c, float scale)
 {
-    auto* top = c.getParentComponent();
-    while (top != nullptr && top->getParentComponent() != nullptr
+    // up to the window, or to the component whose image this is painted into
+    auto* top = &c;
+    while (top->getParentComponent() != nullptr
            && (top->getCachedComponentImage() == nullptr || dynamic_cast<StillImage*> (top->getCachedComponentImage()) != nullptr)) top = top->getParentComponent();
     const float own = juce::Component::getApproximateScaleFactorForComponent (&c);
-    if (top == nullptr || own <= 0.0f) return {};
+    if (top == &c || own <= 0.0f) return {};
     const auto p = top->getLocalPoint (&c, juce::Point<float>()) * (scale * juce::Component::getApproximateScaleFactorForComponent (top) / own);
-    auto part = [] (float v) { const float f = std::round ((v - std::floor (v)) * 16.0f) / 16.0f; return f >= 1.0f ? 0.0f : f; };
+    auto part = [] (float v) { const float f = v - std::floor (v); return f < 0.002f || f > 0.998f ? 0.0f : f; };
     return { part (p.x), part (p.y) };
+}
+
+void StillPicture::paint (juce::Graphics& g, const juce::Component& owner, juce::Rectangle<int> area, const Key& key, const std::function<void (juce::Graphics&)>& draw)
+{
+    if (area.isEmpty() || ! g.clipRegionIntersects (area)) return;
+    const juce::Graphics::ScopedSaveState state (g);
+    if (paintWithoutPictures) { draw (g); return; }
+    const float wanted = g.getInternalContext().getPhysicalPixelScaleFactor();
+    const auto where = pixelPhase (owner, wanted);
+    if (! known.has_value() || ! (*known == key) || area != keptArea || std::abs (wanted - scale) > 0.001f || where.getDistanceFrom (phase) > 0.01f)
+    {
+        image = {};
+        known = key;
+        keptArea = area;
+        scale = wanted;
+        phase = where;
+        draw (g);
+        return;
+    }
+    const auto pixels = (area.toFloat() * scale + phase).getSmallestIntegerContainer();
+    const auto place = juce::AffineTransform::scale (scale).translated (phase - pixels.getPosition().toFloat());
+    if (image.isNull())
+    {
+        image = juce::Image (juce::Image::ARGB, pixels.getWidth(), pixels.getHeight(), true);
+        juce::Graphics into (image);
+        into.addTransform (place);
+        draw (into);
+    }
+    g.setOpacity (1.0f);
+    g.drawImageTransformed (image, place.inverted());
 }
 
 bool StillImage::invalidate (const juce::Rectangle<int>& area)
@@ -27,7 +58,7 @@ void StillImage::paint (juce::Graphics& g)
     if (paintWithoutPictures) { owner.paintEntireComponent (g, false); return; }
     const float wanted = juce::jmax (0.1f, g.getInternalContext().getPhysicalPixelScaleFactor());
     const auto where = pixelPhase (owner, wanted);
-    if (std::abs (wanted - scale) > 0.001f || where != phase)
+    if (std::abs (wanted - scale) > 0.001f || where.getDistanceFrom (phase) > 0.01f)
     {
         scale = wanted;
         phase = where;

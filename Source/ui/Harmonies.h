@@ -73,6 +73,13 @@ private:
         juce::String text;
         juce::Rectangle<float> box;
         st::Animated alpha;
+        juce::String measured;                    // the text of `width`: measuring one on every frame costs more than all else here
+        float width = 0.0f;
+        float widthOf (const juce::String& now, const juce::Font& font)
+        {
+            if (now != measured) { measured = now; width = st::fonts::stringWidth (font, now); }
+            return width;
+        }
     };
     Tag hint, message;
     juce::Rectangle<int> strip (const Look&, bool isLead) const;

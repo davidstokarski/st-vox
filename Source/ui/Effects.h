@@ -91,6 +91,9 @@ protected:
     void refreshDuck (const juce::String& id, float gain, double dt);
     /** 0.88 in silence, 1 while the effect sounds; switched off it rests at 1 under the dimming. */
     float glowing (float top) const { return 1.0f - 0.12f * on * (1.0f - level.norm (-50.0f, top)); }
+    /** False once nothing has come out of the effect for a while: what moves on its own then rests. True at first, for a second. */
+    bool sounds (double dt) { heard = level.db > -70.0f ? 1.0f : juce::jmax (0.0f, heard - (float) dt); return heard > 0.0f; }
+    float heard = 1.0f;
     st::Animated duckShown;          // its bar
     float ducked = 0.0f;
     juce::Component* toggle (const juce::String& id, const char* label, const char* tip);

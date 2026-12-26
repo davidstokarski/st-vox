@@ -235,12 +235,12 @@ void HarmonyStage::tick (double dt)
     {
         const auto text = hintText (item);
         const auto c = item == lead ? main.look.at : voices[(size_t) item].look.at;
-        const float w = st::fonts::stringWidth (st::fonts::semibold (12.0f), text) + 22.0f;
+        const float w = hint.widthOf (text, st::fonts::semibold (12.0f)) + 22.0f;
         show (hint, text, juce::Rectangle<float> (w, 21.0f).withCentre ({ juce::jlimit (w * 0.5f + 8.0f, (float) getWidth() - w * 0.5f - 8.0f, c.x), c.y - (item == lead ? 41.0f : 33.0f) }), dt);
     }
     else show (hint, {}, {}, dt);
     const auto note = messageText();
-    show (message, note, juce::Rectangle<float> (st::fonts::stringWidth (st::fonts::medium (12.9f), note) + 28.0f, 24.0f).withCentre ({ (float) getWidth() * 0.5f, 60.0f }), dt);
+    show (message, note, juce::Rectangle<float> (message.widthOf (note, st::fonts::medium (12.9f)) + 28.0f, 24.0f).withCentre ({ (float) getWidth() * 0.5f, 60.0f }), dt);
 }
 
 juce::String HarmonyStage::hintText (int item) const

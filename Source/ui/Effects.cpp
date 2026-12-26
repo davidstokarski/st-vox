@@ -541,12 +541,22 @@ namespace
         {
             level.update (juce::Decibels::gainToDecibels (proc.getEngine().modPeak.read(), -100.0f), dt);
             const auto d = proc.readSettings().mod;
-            changed ({ (float) (int) d.type, d.depth, d.width, d.manual, proc.getEngine().modulation.meterPhase.load(), glowing (-8.0f) });
+            // the movement rests with the sound; when it comes back the picture catches up with the effect
+            auto shortest = [] (float turn) { return turn - std::round (turn); };
+            const float now = proc.getEngine().modulation.meterPhase.load();
+            if (! sounds (dt)) behind = shortest (phase - now);
+            else
+            {
+                behind *= std::exp (-6.0f * (float) dt);
+                if (std::abs (behind) < 0.001f) behind = 0.0f;
+                phase = now + behind;
+            }
+            changed ({ (float) (int) d.type, d.depth, d.width, d.manual, phase, glowing (-8.0f) });
         }
         void paintPicture (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             const auto d = proc.readSettings().mod;
-            const float phase = proc.getEngine().modulation.meterPhase.load(), live = glowing (-8.0f), two = juce::MathConstants<float>::twoPi;
+            const float live = glowing (-8.0f), two = juce::MathConstants<float>::twoPi;
             const float left = r.getX() + 13.8f, span = r.getWidth() - 27.5f, tall = (r.getHeight() - 20.0f) * 0.42f;
             constexpr int points = 100;
             std::array<float, points + 1> y {};
@@ -585,6 +595,7 @@ namespace
         const juce::StringArray names { "Chorus", "Flanger", "Phaser" };
         TimeCell* rate;
         juce::Component *depth, *width, *manual, *low, *high, *main, *harm, *room;
+        float phase = 0.0f, behind = 0.0f;                         // as shown, and how far that is from the effect's own
     };
 
     //==============================================================================
@@ -607,7 +618,7 @@ namespace
         void refresh (double dt) override
         {
             level.update (juce::Decibels::gainToDecibels (proc.getEngine().doublerPeak.read(), -100.0f), dt);
-            clock += (float) dt;
+            if (sounds (dt)) clock += (float) dt;                  // the takes rest with the voice
             const float wander = raw (proc, ids::doublerDetune);
             changed ({ raw (proc, ids::doublerSpread), proc.param (ids::doublerLevel).getValue(), wander, proc.param (ids::doublerTiming).getValue(), on, glowing (-8.0f), on > 0.0f && wander > 0.0f ? clock : 0.0f });
         }

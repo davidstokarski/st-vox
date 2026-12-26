@@ -85,7 +85,7 @@ private:
         juce::uint32* pixels = nullptr;
         int stride = 0;                                     // pixels from row to row
         int r0 = 0, r1 = 0, c0 = 0, c1 = 0, across = 0;     // the rows and columns it covers, and its tiles per row
-        std::vector<juce::uint32> tiles;
+        std::vector<juce::uint32> tiles, held;              // held: what the image has in it from the last time, tile by tile
 
         void open (juce::Image::BitmapData::ReadWriteMode);
         void close() { data.reset(); pixels = nullptr; }
@@ -93,6 +93,7 @@ private:
         juce::uint32* tileRow (int r) noexcept { return tiles.data() + (std::ptrdiff_t) (r - r0) * across - c0 / tile; }   // by column / 32
     };
     Layer base, front;
+    int heldFrom = 0;                              // the first column of what front.held is about
     Layer* on = &front;                            // the one being written
     std::vector<float> groundKey;
     bool groundReady = false;                      // `base` holds the ground

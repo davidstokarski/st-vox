@@ -173,13 +173,13 @@ void UprightMeter::update (float left, float right, double dt)
     {
         for (auto [m, held, db] : { std::tuple<Ballistics*, Held*, float> { &a, &peakA, left }, { &b, &peakB, right } })
         {
-            // only what can be seen: below its lower end the level goes on falling
-            const float level = m->db, peak = held->db;
             m->update (db, dt);
             held->update (m->db, (float) dt);
-            auto differs = [] (float x, float y) { return std::abs (juce::jmax (lowest, x) - juce::jmax (lowest, y)) > 0.05f; };
-            moved = moved || differs (level, m->db) || differs (peak, held->db);
         }
+        // only what can be seen: below its lower end the level goes on falling
+        const std::array<float, 4> now { juce::jmax (lowest, a.db), juce::jmax (lowest, b.db), juce::jmax (lowest, peakA.db), juce::jmax (lowest, peakB.db) };
+        moved = ! std::equal (now.begin(), now.end(), seen.begin(), [] (float x, float y) { return std::abs (x - y) <= 0.01f; });
+        if (moved) seen = now;
     }
     else
     {

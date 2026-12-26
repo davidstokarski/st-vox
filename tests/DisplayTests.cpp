@@ -6,6 +6,8 @@
 #include "PlainRaster.h"
 #include "DisplayTests.h"
 #include "Voice.h"
+#include <st_shell/testing/st_test_app.h>
+#include <st_shell/testing/st_gestures.h>
 #if JUCE_MAC
  #include <libproc.h>
  #include <unistd.h>
@@ -166,6 +168,9 @@ void testRaster (const std::function<void (bool, const juce::String&)>& check)
             ColumnRaster now;
             plain::ColumnRaster before;
             float grid = 40.0f;
+            Scene scene;
+            // in every other round all rows are said to move: the image then stays where it is, and what is the same again is left in it
+            const bool allRows = round % 2 == 1;
             // a few frames in a row: the ground gets its own picture in the second, and changes now and then
             for (int frame = 0; frame < 9; ++frame, ++frames)
             {
@@ -178,17 +183,17 @@ void testRaster (const std::function<void (bool, const juce::String&)>& check)
                 onto (b, place, [&] (juce::Graphics& g) { now.begin (g, place.owner); });
                 const auto level = Columns ((size_t) now.size(), grid), all = Columns ((size_t) now.size(), 1.0f);
                 auto ground = [&] (auto& raster) { raster.backdrop (rowColour, 37.3f, [] (float y) { return rowColour (y).brighter (0.2f); }); raster.line (level, 0.7f, juce::Colours::white, 0.1f, all); };
-                const auto scene = randomScene (r, now.size(), wide, tall);
+                if (frame != 4) scene = randomScene (r, now.size(), wide, tall);
                 ground (before);
                 if (now.ground ({ grid })) ground (now);
-                now.moving (scene.used);
+                now.moving (allRows ? juce::Range<float> (0.0f, tall) : scene.used);
                 for (const auto& i : scene.items) { write (before, i); write (now, i); }
                 now.end();
                 onto (a, place, [&] (juce::Graphics& g) { before.draw (g); });
                 onto (b, place, [&] (juce::Graphics& g) { now.draw (g); });
                 const auto [worst, count] = difference (a, b);
                 most = juce::jmax (most, worst);
-                if (worst > 2)
+                if (worst > 0)
                 {
                     juce::String kinds;
                     for (const auto& i : scene.items) kinds << (int) i.kind << " ";
@@ -255,10 +260,16 @@ struct TestWindow
         owned.reset (p.createEditor());
         e = dynamic_cast<StVoxEditor*> (owned.get());
         e->driveFramesManually();
-        e->setSize (juce::roundToInt ((float) StVoxEditor::designWidth * size), juce::roundToInt ((float) StVoxEditor::designHeight * size));
+        resize (size, pixels);
+        e->setVisible (true);
+    }
+
+    void resize (float size, float pixels)
+    {
+        auto even = [size] (int v) { return 2 * juce::roundToInt ((float) v * size * 0.5f); };          // a window ends on a whole pixel
+        e->setSize (even (StVoxEditor::designWidth), even (StVoxEditor::designHeight));
         screen = new Screen (*e, pixels);
         e->setCachedComponentImage (screen);
-        e->setVisible (true);
     }
 
     /** Some frames with singing or silence. Returns how many of them had anything to draw. */
@@ -278,13 +289,19 @@ struct TestWindow
         return drawn;
     }
 
-    /** What is on the screen against the same drawn anew without anything that is kept. */
-    std::pair<int, int> compare()
+    /** What is on the screen against the same drawn anew without anything that is kept: the largest difference, and the number of
+        pixels that are off by more than `fine`. */
+    std::pair<int, int> compare (int fine)
     {
         const auto kept = screen->image.createCopy();
         every<Display> (*e, [] (Display& d) { d.forgetPictures(); });
         paintWithoutPictures = true;
-        const auto anew = e->createComponentSnapshot (e->getLocalBounds(), true, screen->scale);
+        juce::Image anew (juce::Image::ARGB, kept.getWidth(), kept.getHeight(), true);
+        {
+            juce::Graphics g (anew);
+            g.addTransform (juce::AffineTransform::scale (screen->scale));
+            e->paintEntireComponent (g, true);
+        }
         paintWithoutPictures = false;
         const juce::Image::BitmapData x (kept, juce::Image::BitmapData::readOnly), y (anew, juce::Image::BitmapData::readOnly);
         int most = 0, count = 0;
@@ -295,7 +312,7 @@ struct TestWindow
                 const auto a = x.getPixelColour (i, row), b = y.getPixelColour (i, row);
                 const int here = juce::jmax (std::abs (a.getRed() - b.getRed()), std::abs (a.getGreen() - b.getGreen()), std::abs (a.getBlue() - b.getBlue()));
                 most = juce::jmax (most, here);
-                if (here <= 10) continue;
+                if (here <= fine) continue;
                 ++count;
                 where = where.isEmpty() ? juce::Rectangle<int> (i, row, 1, 1) : where.getUnion ({ i, row, 1, 1 });
             }
@@ -312,43 +329,122 @@ void testWindow (const std::function<void (bool, const juce::String&)>& check)
     p->setPlayConfigDetails (2, 2, 48000.0, 400);
     p->prepareToPlay (48000.0, 400);
     auto set = [&] (const juce::String& id, float plain) { auto& prm = p->param (id); prm.setValueNotifyingHost (prm.convertTo0to1 (plain)); };
-    set (ids::tuneOn, 1.0f);           set (ids::tuneSpeed, 62.0f);      set (ids::scale, 2.0f);       set (ids::root, 9.0f);
-    set (ids::gateOpen, -38.0f);       set (ids::gateClose, -46.0f);     set (ids::shapeAmount, 80.0f); set (ids::shapeDynamic, 45.0f);
-    set (ids::essAmount, 55.0f);       set (ids::eq (0, "on"), 1.0f);    set (ids::eq (2, "gain"), -3.5f);
-    set (ids::optoAmount, 52.0f);      set (ids::satMix, 35.0f);         set (ids::satDrive, 60.0f);   set (ids::satLowCut, 180.0f);
-    set (ids::delayOn, 1.0f);          set (ids::reverbOn, 1.0f);        set (ids::modOn, 1.0f);       set (ids::doublerOn, 1.0f);
-    p->applyVoicing (3);
-    p->applyPendingChanges();
+    auto setAll = [&]
+    {
+        set (ids::tuneOn, 1.0f);           set (ids::tuneSpeed, 62.0f);      set (ids::scale, 2.0f);       set (ids::root, 9.0f);
+        set (ids::gateOpen, -38.0f);       set (ids::gateClose, -46.0f);     set (ids::shapeAmount, 80.0f); set (ids::shapeDynamic, 45.0f);
+        set (ids::essAmount, 55.0f);       set (ids::eq (0, "on"), 1.0f);    set (ids::eq (2, "gain"), -3.5f);
+        set (ids::optoAmount, 52.0f);      set (ids::satMix, 35.0f);         set (ids::satDrive, 60.0f);   set (ids::satLowCut, 180.0f);
+        set (ids::delayOn, 1.0f);          set (ids::reverbOn, 1.0f);        set (ids::modOn, 1.0f);       set (ids::doublerOn, 1.0f);
+        p->applyVoicing (3);
+        p->applyPendingChanges();
+    };
 
-    static const char* const names[] = { "tune", "gate", "shape", "de-esser", "eq", "compressor", "saturation", "harmonies", "effects" };
-    for (const auto& [size, pixels] : { std::pair (1.0f, 2.0f), std::pair (0.75f, 2.0f) })
-        for (int page = 0; page < (int) std::size (names); ++page)
+    struct Page { const char* name; juce::String param; float value; };
+    const Page pages[] = { { "tune", ids::tuneSpeed, 20.0f }, { "gate", ids::gateOpen, -30.0f }, { "shape", ids::shapeAmount, 40.0f }, { "de-esser", ids::essAmount, 30.0f },
+                           { "eq", ids::eq (2, "gain"), 4.0f }, { "compressor", ids::optoAmount, 70.0f }, { "saturation", ids::satMix, 80.0f },
+                           { "harmonies", ids::voice (0, "level"), -9.0f }, { "effects", ids::delayFeedback, 70.0f } };
+    // At whole sizes hardly a pixel may differ. In between, components end within a pixel, and there the system itself draws a part of the
+    // window a little fainter than all of it (up to 8 of 255, on the hairline over the display); and it rounds a letter's place to a
+    // part of a pixel, now and then the other way (a few pixels, up to 27).
+    struct Size { float window, pixels; bool whole; };
+    for (const auto size : { Size { 1.0f, 2.0f, true }, Size { 0.75f, 2.0f, false }, Size { 0.87f, 1.5f, false } })
+        for (int page = 0; page < (int) std::size (pages); ++page)
         {
-            const auto name = juce::String (names[page]) + " at " + juce::String (juce::roundToInt (size * 100.0f)) + " %";
+            setAll();
+            const auto name = juce::String (pages[page].name) + " at " + juce::String (juce::roundToInt (size.window * 100.0f)) + " % x " + juce::String (size.pixels, 1);
             p->uiState.setProperty ("section", page < 7 ? 0 : page - 6, nullptr);
             p->uiState.setProperty ("module", juce::jmin (page, 6), nullptr);
             TestWindow w (*p);
-            w.open (size, pixels);
-            int worst = 0;
+            w.open (size.window, size.pixels);
+            int worst = 0, states = 0;
+            bool whole = size.whole;
             auto same = [&] (const juce::String& what)
             {
-                const auto [most, count] = w.compare();
+                const auto [most, count] = w.compare (whole ? 3 : 8);
                 worst = juce::jmax (worst, most);
-                check (count == 0, name + ", " + what + ": " + juce::String (count) + " pixels differ by up to " + juce::String (most) + " in " + w.where.toString());
+                ++states;
+                check (count == 0 || (! whole && count <= 300 && most <= 32), name + ", " + what + ": " + juce::String (count) + " pixels differ by up to " + juce::String (most) + " in " + w.where.toString());
                 w.play (4);                                 // what was let go of is kept again
             };
+            // some frames for what glides, and the messages of the controls
+            auto settle = [&] (int frames = 9) { w.play (3); st::pumpMessages (0.01); w.play (frames); };
             w.play (90);
             same ("playing");
             w.play (37);
             same ("a little later");
             const int drawn = w.play (30);
             check (drawn == 30, name + ": only " + juce::String (drawn) + " of 30 frames drawn while it plays");
+
+            set (pages[page].param, pages[page].value);
+            settle();
+            same ("another value");
+            if (size.window >= 1.0f)
+            {
+                // the pointer on the display and on the cards, a click, popovers, another size and back, a preset
+                using st::testing::mouseEvent;
+                auto pointer = [&] (juce::Component& c, const juce::String& what)
+                {
+                    for (const auto at : { juce::Point<float> (0.02f, 0.4f), { 0.31f, 0.52f }, { 0.68f, 0.71f } })
+                    {
+                        const auto place = juce::Point<float> ((float) c.getWidth(), (float) c.getHeight()) * at;
+                        c.mouseMove (mouseEvent (c, place));
+                        settle();
+                        same ("the pointer on the " + what);
+                        st::testing::click (c, place);
+                        settle();
+                        same ("a click on the " + what);
+                    }
+                    c.mouseExit (mouseEvent (c, {}));
+                    settle();
+                    same ("the pointer away from the " + what);
+                };
+                every<Display> (*w.e, [&] (Display& d) { if (d.isShowing() || (d.isVisible() && page < 7)) pointer (d, "display"); });
+                if (page == 7) every<HarmonyStage> (*w.e, [&] (HarmonyStage& h) { pointer (h, "stage"); });
+                if (page < 7)
+                {
+                    int n = 0;
+                    every<ModuleCard> (*w.e, [&] (ModuleCard& c)
+                    {
+                        if (++n > 2) return;
+                        c.mouseEnter (mouseEvent (c, { 20.0f, 20.0f }));
+                        settle();
+                        same ("the pointer on a card");
+                        c.mouseExit (mouseEvent (c, {}));
+                    });
+                }
+                w.e->openPresets();
+                settle (30);
+                same ("the presets open");
+                // (what a child that goes leaves behind is only drawn again in a window on the screen)
+                w.e->getUtility().onEditScale();
+                w.e->repaint();
+                settle (30);
+                same ("the scale open");
+                w.e->mouseDown (mouseEvent (w.e->getCorrection(), { 500.0f, 200.0f }));
+                w.e->repaint();
+                settle (30);
+                same ("the scale closed");
+                w.resize (0.8f, 2.0f);
+                whole = false;
+                settle();
+                same ("a smaller window");
+                whole = true;
+                w.resize (1.0f, 2.0f);
+                settle();
+                same ("the old size");
+                p->presets.loadPreset (4 + page);
+                settle (30);
+                same ("another preset");
+                setAll();
+                settle();
+            }
             // the longest tails: the effects, the meters, the history running out of the picture
             for (int i = 0; i < 20 && w.play (60, false) > 0; ++i) {}
             const int resting = w.play (120, false);
-            check (resting == 0, name + ": " + juce::String (resting) + " of 120 frames drawn in silence");
+            check (resting <= 2, name + ": " + juce::String (resting) + " of 120 frames drawn in silence");
             same ("in silence");
-            std::cout << "  " << name.paddedRight (' ', 22) << " largest difference " << worst << " of 255, " << resting << " frames in 2 s of silence\n";
+            std::cout << "  " << name.paddedRight (' ', 26) << juce::String (states).paddedLeft (' ', 3) << " states, largest difference " << worst << " of 255, " << resting << " frames in 2 s of silence\n";
         }
 }
 

@@ -143,8 +143,8 @@ void PitchDisplay::tick (double dt)
     presence.setTarget (out > 1.0f ? 1.0f : 0.0f);
     centre.tick (dt, 2.2f);
     presence.tick (dt, out > 1.0f ? 30.0f : 6.0f);
-    // the notes glide on in steps too small to see (1/64 of a pixel), or their last bit of the way would redraw everything for seconds
-    if (std::abs (centre.current - middle) * rowHeight() > 1.0f / 128.0f || juce::exactlyEqual (centre.current, centre.target)) middle = centre.current;
+    // the notes glide on in steps too small to see (1/16 of a pixel), or their last bit of the way would redraw everything for seconds
+    if (std::abs (centre.current - middle) * rowHeight() > 1.0f / 32.0f || juce::exactlyEqual (centre.current, centre.target)) middle = centre.current;
 
     if (changed ({ middle, (float) proc.getScaleMask(), raw (proc, ids::root), raw (proc, ids::scale), raw (proc, ids::tuneOn), raw (proc, ids::correctionOn) })) { refresh(); return; }
 

@@ -36,8 +36,10 @@ std::vector<float> Miniature::state() const
             break;
         case Module::gate:
         {
-            const double pos = scroll.getPosition();
-            s.insert (s.end(), { (float) std::floor (pos), (float) (pos - std::floor (pos)), raw (proc, ids::gateOpen) });
+            // an empty picture looks the same wherever it has scrolled to
+            const double pos = scroll.getPosition(), oldest = pos - (seconds + 0.2) * history->getFrameRate();
+            const bool empty = lastHeard < 0 || (double) lastHeard < oldest;
+            s.insert (s.end(), { empty ? -1.0f : (float) std::floor (pos), empty ? 0.0f : (float) (pos - std::floor (pos)), raw (proc, ids::gateOpen) });
             break;
         }
         case Module::shape:
@@ -91,7 +93,8 @@ void Miniature::tick (double dt, bool isLit)
             break;
         }
         case Module::gate:
-            history->update();
+            for (int i = juce::jmin (history->update(), history->size()); --i >= 0;)
+                if (const auto& f = history->get (i); juce::jmax (f.inDb, f.outDb) > quiet) lastHeard = (int64_t) history->end() - 1 - i;
             scroll.update (dt, history->end(), history->getFrameRate());
             break;
         case Module::deEsser:    value.setTarget (-e.ess.meterReductionDb.load()); break;
@@ -121,11 +124,14 @@ void Miniature::paint (juce::Graphics& g)
 {
     // every module has the same frame: a dark well, with what it does to the level in the corner
     const auto r = getLocalBounds().toFloat();
-    style::paintWell (g, r);
+    well.paint (g, *this, getLocalBounds(), { { life() }, {} }, [&] (juce::Graphics& into) { paintGround (into, r); });
     const juce::Graphics::ScopedSaveState clipped (g);
-    juce::Path clip;
-    clip.addRoundedRectangle (r, 9.6f);
-    g.reduceClipRegion (clip);
+    if (module == Module::shape || module == Module::eq)            // the others never reach the corners, and such a clip is dear
+    {
+        juce::Path clip;
+        clip.addRoundedRectangle (r, 9.6f);
+        g.reduceClipRegion (clip);
+    }
     switch (module)
     {
         case Module::tune:       paintTune (g, r); break;
@@ -138,6 +144,15 @@ void Miniature::paint (juce::Graphics& g)
         case Module::count:
         default: break;
     }
+}
+
+void Miniature::paintGround (juce::Graphics& g, juce::Rectangle<float> r) const
+{
+    style::paintWell (g, r);
+    if (module != Module::tune) return;
+    const float bottom = r.getBottom() - 10.3f, half = 0.5f * r.getWidth() - 11.0f;
+    for (int i = -10; i <= 10; ++i)
+        if (i != 0) mark (g, r.getCentreX() + (float) i * 0.1f * half, bottom, i % 5 == 0 ? 8.2f : 5.5f, 1.2f, resting.withAlpha (life()));
 }
 
 namespace
@@ -174,10 +189,8 @@ void Miniature::paintTune (juce::Graphics& g, juce::Rectangle<float> r) const
     const int cents = juce::roundToInt (value.current);
     paintCorner (g, r, (cents > 0 ? "+" : "") + juce::String (cents), "ct", cents == 0 ? 0.0f : presence.current, 0.4f + 0.6f * p);
 
-    // a ruler of cents with the pull of the correction on it
+    // the pull of the correction, on the ruler of cents that paintGround() draws
     const float bottom = r.getBottom() - 10.3f, middle = r.getCentreX(), half = 0.5f * r.getWidth() - 11.0f;
-    for (int i = -10; i <= 10; ++i)
-        if (i != 0) mark (g, middle + (float) i * 0.1f * half, bottom, i % 5 == 0 ? 8.2f : 5.5f, 1.2f, resting.withAlpha (life()));
     const float x = middle + value.current * 0.01f * half;
     g.setColour (style::liveColour().withAlpha (0.28f * p));
     g.fillRoundedRectangle (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (x, middle), bottom - 14.4f, juce::jmax (x, middle), bottom), 2.0f);
@@ -191,9 +204,8 @@ void Miniature::paintGate (juce::Graphics& g, juce::Rectangle<float> r) const
 {
     const auto warm = style::leadColour(), purple = style::liveColour();
     const float x0 = r.getX() + 5.5f, x1 = r.getRight() - 5.5f, ground = r.getBottom() - 8.3f, top = r.getY() + 12.4f;
-    constexpr double seconds = 2.4;
     const double framesPerPixel = seconds * history->getFrameRate() / (double) (x1 - x0), pos = scroll.getPosition();
-    auto yOf = [&] (float db) { return ground - 1.4f - (ground - 1.4f - top) * juce::jlimit (0.0f, 1.0f, (db + 84.0f) / 78.0f); };
+    auto yOf = [&] (float db) { return ground - 1.4f - (ground - 1.4f - top) * juce::jlimit (0.0f, 1.0f, (db - quiet) / 78.0f); };
 
     // peaks of a few px each, at multiples of their length on the absolute time axis
     const auto per = juce::jmax ((int64_t) 1, (int64_t) std::llround (framesPerPixel * 2.5));
@@ -212,8 +224,8 @@ void Miniature::paintGate (juce::Graphics& g, juce::Rectangle<float> r) const
         points.push_back ({ x1 - (float) ((pos - middle) / framesPerPixel), yOf (peak.inDb), yOf (peak.outDb) });
     }
     // silence before the first sound, and up to the edge
-    if (points.empty()) points.push_back ({ x1, yOf (-84.0f), yOf (-84.0f) });
-    if (points.front().x > x0) points.insert (points.begin(), { juce::jmin (x0, points.front().x), points.front().x > x0 + 6.0f ? yOf (-84.0f) : points.front().in, points.front().x > x0 + 6.0f ? yOf (-84.0f) : points.front().out });
+    if (points.empty()) points.push_back ({ x1, yOf (quiet), yOf (quiet) });
+    if (points.front().x > x0) points.insert (points.begin(), { juce::jmin (x0, points.front().x), points.front().x > x0 + 6.0f ? yOf (quiet) : points.front().in, points.front().x > x0 + 6.0f ? yOf (quiet) : points.front().out });
     if (points.back().x < x1) points.push_back ({ x1, points.back().in, points.back().out });
 
     const juce::Graphics::ScopedSaveState inside (g);

@@ -51,6 +51,7 @@ public:
 private:
     const Kind kind;
     static constexpr float lowest = -54.0f;             // the lower end of the level meter
+    std::array<float, 4> seen { lowest, lowest, lowest, lowest };       // the levels and held peaks as they were drawn last
     StillPicture numbers;
     struct Held { float db = -100.0f, age = 0.0f; void update (float now, float dt); };
     Ballistics a, b;

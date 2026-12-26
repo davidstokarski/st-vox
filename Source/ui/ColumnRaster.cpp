@@ -101,7 +101,9 @@ void ColumnRaster::Layer::open (juce::Image::BitmapData::ReadWriteMode mode)
 bool ColumnRaster::begin (juce::Graphics& g, const juce::Component& owner)
 {
     const float wanted = juce::jlimit (1.0f, 2.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-    const auto where = pixelPhase (owner, wanted);
+    auto sixteenth = [] (float v) { const float f = std::round (v * 16.0f) / 16.0f; return f >= 1.0f ? 0.0f : f; };
+    const auto exact = pixelPhase (owner, wanted);
+    const juce::Point<float> where (sixteenth (exact.x), sixteenth (exact.y));
     const auto device = (owner.getLocalBounds().toFloat() * wanted + where).getSmallestIntegerContainer();
     const int w = juce::jmax (1, device.getRight()), h = juce::jmax (1, device.getBottom());
     if (w != width || h != height || std::abs (wanted - scale) > 0.001f || where != phase || (front.image.isNull() && base.image.isNull()))
@@ -135,6 +137,7 @@ bool ColumnRaster::ground (std::initializer_list<float> key)
     // a ground that changes with every frame would only be one more picture: it gets its own when it has stood still
     groundKey = key;
     groundReady = same;
+    front.held.clear();
     on = same ? &base : &front;
     auto& l = *on;
     if (l.image.isNull() || l.image.getWidth() != width || l.image.getHeight() != height) { l.image = {}; l.image = juce::Image (juce::Image::ARGB, width, height, false); }
@@ -171,12 +174,17 @@ void ColumnRaster::moving (float top, float bottom, float left, float right)
     if (l.image.isNull() || l.image.getWidth() != l.c1 - l.c0 || l.image.getHeight() < r1 - r0 || l.image.getHeight() >= r1 - r0 + 3 * step)
     {
         l.image = {};
+        l.held.clear();
         l.image = juce::Image (juce::Image::ARGB, l.c1 - l.c0, juce::jmin (height, (r1 - r0 + step + step / 2) / step * step), false);
     }
-    l.r0 = juce::jmin (r0, height - l.image.getHeight());
-    l.r1 = l.r0 + l.image.getHeight();
+    const int start = juce::jmin (r0, height - l.image.getHeight());
     l.across = (l.c1 - l.c0 + tile - 1) / tile;
-    l.tiles.resize ((size_t) l.across * (size_t) (l.r1 - l.r0));
+    const auto count = (size_t) l.across * (size_t) l.image.getHeight();
+    if (start != l.r0 || l.c0 != heldFrom || l.held.size() != count) l.held.assign (count, written);
+    heldFrom = l.c0;
+    l.r0 = start;
+    l.r1 = l.r0 + l.image.getHeight();
+    l.tiles.resize (count);
     base.open (juce::Image::BitmapData::readOnly);
     for (int row = l.r0; row < l.r1; ++row)
     {
@@ -209,11 +217,11 @@ void ColumnRaster::draw (juce::Graphics& g)
     const auto part = juce::Rectangle<int>::leftTopRightBottom (front.c0, front.r0, front.c1, front.r1);
     if (groundReady)
     {
-        // the ground beside what moves
-        const juce::Rectangle<int> all (width, height);
-        for (const auto& r : { all.withBottom (part.getY()), all.withTop (part.getBottom()), part.withLeft (0).withRight (part.getX()), part.withLeft (part.getRight()).withRight (width) })
+        // the ground beside what moves (the clip reaches out over the edges: there the component ends between two pixels)
+        const juce::Rectangle<int> image (width, height), all = image.expanded (2);
+        for (const auto& r : { all.withBottom (part.getY()), all.withTop (part.getBottom()), part.withLeft (all.getX()).withRight (part.getX()), part.withLeft (part.getRight()).withRight (all.getRight()) })
         {
-            if (r.isEmpty() || ! g.clipRegionIntersects (r)) continue;
+            if (! r.intersects (image) || ! g.clipRegionIntersects (r)) continue;
             const juce::Graphics::ScopedSaveState clipped (g);
             g.reduceClipRegion (r);
             g.drawImageAt (base.image, 0, 0);
@@ -242,6 +250,31 @@ void ColumnRaster::fillIn (int t, int from, int to)
 
 void ColumnRaster::finish (Layer& l)
 {
+    // On Windows the memory handed out for writing is new each time; elsewhere it is that of the last picture, and tiles that
+    // are the same again are left alone.
+   #if ! JUCE_WINDOWS
+    if (l.held.size() == l.tiles.size())
+    {
+        auto* tiles = l.tiles.data();
+        auto* held = l.held.data();
+        for (int row = l.r0; row < l.r1; ++row, tiles += l.across, held += l.across)
+        {
+            if (std::memcmp (tiles, held, (size_t) l.across * sizeof (juce::uint32)) == 0) continue;
+            auto* px = l.row (row) + l.c0;
+            const auto* below = base.pixels != nullptr ? base.row (row) + l.c0 : nullptr;
+            for (int t = 0; t < l.across; ++t)
+            {
+                const auto state = tiles[t];
+                if (state == held[t]) continue;
+                held[t] = state;
+                if (state == written) continue;
+                const int x0 = t * tile, n = juce::jmin (tile, l.c1 - l.c0 - x0);
+                if (state == asGround) std::copy_n (below + x0, n, px + x0); else std::fill_n (px + x0, n, state);
+            }
+        }
+        return;
+    }
+   #endif
     for (int row = l.r0; row < l.r1; ++row)
     {
         auto* tiles = l.tileRow (row) + l.c0 / tile;
