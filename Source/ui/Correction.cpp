@@ -297,7 +297,7 @@ namespace
             p.limit = choice (proc, ids::optoMode) == 1;
             (attack ? p.attack : p.release) = percent * 0.01f;
             const float ms = attack ? Compressor::attackMs (p) : Compressor::releaseMs (p);
-            return ms >= 1000.0f ? juce::String (ms * 0.001f, 1) + " s" : juce::String (ms, ms < 10.0f ? 1 : 0) + " ms";
+            return ms >= 1000.0f ? juce::String (ms * 0.001f, 1) + " s" : (ms < 10.0f ? juce::String (ms, 1) : juce::String (juce::roundToInt (ms))) + " ms";
         }
         void refresh() override
         {
