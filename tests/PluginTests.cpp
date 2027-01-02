@@ -1915,8 +1915,6 @@ static void testFeel()
     w.play (0.1);
     eq->mouseDoubleClick (st::testing::mouseEvent (*eq, dot, 2, shift | command));
     check (near (raw (p, bell), 4.0f, 0.001f), "two quick ones are no double-click, which would reset it");
-    st::testing::click (*eq, dot, command);
-    check (near (raw (p, bell), 4.0f, 0.001f), "Cmd alone inverts nothing");
     const auto cut = pointOf (eqband::lowCut);
     const auto slope = ids::eq (eqband::lowCut, "slope");
     setParam (p, slope, 0.0f);
@@ -1961,7 +1959,7 @@ static void testFeel()
         return juce::Point<float>();
     };
     for (auto [module, tip, id, by] : { std::tuple { style::Module::gate, "Open:", ids::gateOpen, juce::Point<float> (0.0f, -50.0f) },
-                                        std::tuple { style::Module::deEsser, "Drag: edge", ids::essHigh, juce::Point<float> (50.0f, 0.0f) } })
+                                        std::tuple { style::Module::deEsser, "Edge of", ids::essHigh, juce::Point<float> (50.0f, 0.0f) } })
     {
         Window page (0, (int) module);
         settle();
@@ -2009,6 +2007,284 @@ static void testFeel()
            "the wheel moves both voices of a pair, as one undo step: " + juce::String (raw (*stage.p, one)) + ", " + juce::String (raw (*stage.p, other)));
 }
 
+/** The handles of the displays and the stage that stand for one value: what their tooltips begin with, and a value in the middle. `down`:
+    the value falls as the handle goes up. */
+struct DisplayHandle { int section, module; const char* tip; juce::String id; float from; const char* text; bool down = false; };
+static std::vector<DisplayHandle> handles()
+{
+    using M = style::Module;
+    return { { 0, (int) M::gate, "Open:", ids::gateOpen, -40.0f, "-31.5 dB" }, { 0, (int) M::gate, "Close:", ids::gateClose, -60.0f, "-52 dB" },
+             { 0, (int) M::compressor, "Threshold:", ids::optoAmount, 60.0f, "42 %", true },
+             { 0, (int) M::deEsser, "Edge of", ids::essLow, 3000.0f, "2.5 kHz" }, { 0, (int) M::deEsser, "Edge of", ids::essHigh, 9000.0f, "12 kHz" },
+             { 0, (int) M::saturation, "Low Cut:", ids::satLowCut, 200.0f, "350 Hz" }, { 1, 0, "The lead vocal", ids::mainLevel, -14.0f, "-3.5 dB" } };
+}
+
+/** The part of a display whose tooltip begins like this, and where: near its left end, or its right one. */
+static std::pair<juce::Component*, juce::Point<float>> findHandle (juce::Component& root, const juce::String& tip, bool fromRight = false)
+{
+    std::pair<juce::Component*, juce::Point<float>> found { nullptr, {} };
+    everyChild<juce::Component> (root, [&] (juce::Component& c)
+    {
+        auto* t = dynamic_cast<juce::TooltipClient*> (&c);
+        if (found.first != nullptr || t == nullptr || ! c.isVisible() || (dynamic_cast<Display*> (&c) == nullptr && dynamic_cast<HarmonyStage*> (&c) == nullptr)) return;
+        for (float x = 4.0f; x < (float) c.getWidth(); x += 4.0f)
+            for (float y = 10.0f; y < (float) c.getHeight(); y += 2.0f)
+            {
+                const juce::Point<float> at (fromRight ? (float) c.getWidth() - x : x, y);
+                c.mouseMove (st::testing::mouseEvent (c, at));
+                if (t->getTooltip().startsWith (tip)) { found = { &c, at.translated (fromRight ? -2.0f : 2.0f, 0.0f) }; return; }
+            }
+    });
+    return found;
+}
+
+/** Handles, lines and points answer like a knob: double-click types, Cmd- and Alt-click reset, a right-click moves nothing. */
+static void testHandles()
+{
+    std::cout << "Editor: the handles of the displays answer like a knob\n";
+    constexpr int shift = juce::ModifierKeys::shiftModifier, command = juce::ModifierKeys::commandModifier, alt = juce::ModifierKeys::altModifier, right = juce::ModifierKeys::rightButtonModifier;
+    auto near = [] (float a, float b, float by) { return std::abs (a - b) <= by; };
+    auto drag = [] (juce::Component& c, juce::Point<float> at, juce::Point<float> by, int mods = 0)
+    {
+        c.mouseDown (st::testing::mouseEvent (c, at, 1, mods));
+        for (int i = 1; i <= 20; ++i) c.mouseDrag (st::testing::mouseEvent (c, at, 1, mods).withNewPosition (at + by * ((float) i / 20.0f)));
+        c.mouseUp (st::testing::mouseEvent (c, at, 1, mods).withNewPosition (at + by));
+    };
+    auto wheel = [] (juce::Component& c, juce::Point<float> at, float y, int mods = 0) { c.mouseWheelMove (st::testing::mouseEvent (c, at, 1, mods), { 0.0f, y, false, false, false }); };
+    auto enter = [] (juce::Component& c, const char* text)
+    {
+        auto* field = st::testing::openField (c);
+        if (field == nullptr) return false;
+        if (text != nullptr) field->setText (text, false);
+        field->onReturnKey();
+        settle (0.02);
+        return st::testing::openField (c) == nullptr;
+    };
+    auto clean = [] (StVoxProcessor& p) { p.apvts.copyState(); p.undoManager.clearUndoHistory(); };
+    auto steps = [] (StVoxProcessor& p) { p.apvts.copyState(); return p.undoManager.getUndoDescriptions().size(); };
+
+    for (const auto& h : handles())
+    {
+        Window w (h.section, h.module);
+        settle();
+        auto& p = *w.p;
+        setParam (p, ids::essLink, 0.0f);
+        auto& prm = p.param (h.id);
+        const auto name = prm.getName (48);
+        juce::Component* c = nullptr;
+        juce::Point<float> at;
+        auto ready = [&] { setParam (p, h.id, h.from); clean (p); w.play (0.7); std::tie (c, at) = findHandle (*w.ed, h.tip, h.id == ids::essHigh); return c != nullptr; };
+        if (! ready()) { check (false, name + ": no handle"); continue; }
+        const float from = prm.getValue();
+        st::testing::doubleClick (*c, at);
+        check (st::testing::openField (*c) != nullptr && juce::exactlyEqual (prm.getValue(), from), name + ": a double-click opens a field and changes nothing");
+        check (enter (*c, nullptr) && juce::exactlyEqual (prm.getValue(), from), name + ": an untouched field changes nothing");
+        st::testing::doubleClick (*c, at);
+        check (enter (*c, "") && juce::exactlyEqual (prm.getValue(), from), name + ": an emptied field changes nothing");
+        st::testing::doubleClick (*c, at);
+        check (enter (*c, h.text) && near (prm.getValue(), prm.convertTo0to1 (prm.convertFrom0to1 (prm.getValueForText (h.text))), 1.0e-4f) && ! near (prm.getValue(), from, 0.005f) && steps (p) == 1,
+               name + ": the typed value counts, as one step: " + prm.getCurrentValueAsText() + ", " + juce::String (steps (p)));
+        for (int mods : { command, alt })
+        {
+            ready();
+            st::testing::click (*c, at, mods);
+            c->mouseDoubleClick (st::testing::mouseEvent (*c, at, 2, mods));
+            check (near (prm.getValue(), prm.getDefaultValue(), 1.0e-4f) && steps (p) == 1 && st::testing::openField (*c) == nullptr, name + (mods == alt ? ": Alt" : ": Cmd") + "-click resets: " + prm.getCurrentValueAsText());
+        }
+        ready();
+        c->mouseExit (st::testing::mouseEvent (*c, at));
+        c->mouseMove (st::testing::mouseEvent (*c, { (float) c->getWidth() - 3.0f, 3.0f }));
+        check (dynamic_cast<juce::TooltipClient&> (*c).getTooltip().isEmpty() && c->getMouseCursor() == juce::MouseCursor::NormalCursor, name + ": tooltip and pointer go with the mouse");
+        ready();
+        wheel (*c, at, 0.25f);
+        check ((prm.getValue() > from) != h.down && steps (p) == 1, name + ": a notch of the wheel: " + prm.getCurrentValueAsText());
+        if (h.section == 0 && h.module != (int) style::Module::deEsser)
+        {
+            // the line can be taken anywhere along it
+            const bool upright = h.module == (int) style::Module::saturation;
+            ready();
+            auto* tip = dynamic_cast<juce::TooltipClient*> (c);
+            auto line = at;
+            for (float y = 10.0f; ! upright && y < (float) c->getHeight(); y += 1.0f) { c->mouseMove (st::testing::mouseEvent (*c, { 800.0f, y })); if (tip->getTooltip().startsWith (h.tip)) { line = { 800.0f, y }; break; } }
+            if (upright) line.y = 250.0f;
+            st::testing::click (*c, line, command);
+            check (line != at && near (prm.getValue(), prm.getDefaultValue(), 1.0e-4f), name + ": Cmd-click far along the line");
+        }
+        // the menu comes with a message, which finds the window gone: none opens here
+        ready();
+        drag (*c, at, { 30.0f, 30.0f }, right);
+        check (juce::exactlyEqual (prm.getValue(), from), name + ": the right button moves nothing");
+        w.owned.reset();
+    }
+
+    // the band of the de-esser: linked edges go together, by drag, wheel and keyboard
+    {
+        Window w (0, (int) style::Module::deEsser);
+        settle();
+        auto& p = *w.p;
+        auto low = [&] { return raw (p, ids::essLow); };
+        auto high = [&] { return raw (p, ids::essHigh); };
+        auto ready = [&] (const char* tip, bool linked) { setParam (p, ids::essLink, linked ? 1.0f : 0.0f); setParam (p, ids::essLow, 4000.0f); setParam (p, ids::essHigh, 8000.0f); clean (p); w.play (0.1); return findHandle (*w.ed, tip); };
+        auto [c, at] = ready ("Edge of", true);
+        if (c == nullptr) { check (false, "the de-esser has an edge"); return; }
+        st::testing::doubleClick (*c, at);
+        check (enter (*c, "5 kHz") && near (low(), 5000.0f, 10.0f) && near (high(), 10000.0f, 20.0f) && steps (p) == 1, "a typed edge takes the linked one along: " + juce::String (low()) + ", " + juce::String (high()));
+        at = ready ("Edge of", true).second;
+        for (int i = 0; i < 10; ++i) wheel (*c, at, 0.25f);
+        check (low() > 4300.0f && near (high() / low(), 2.0f, 0.01f) && steps (p) == 1, "so does the wheel: " + juce::String (low()) + ", " + juce::String (high()));
+        at = ready ("Drag to move", false).second;
+        wheel (*c, at, 0.25f);
+        check (low() > 4010.0f && near (high() / low(), 2.0f, 0.01f) && steps (p) == 1, "the wheel moves the whole band: " + juce::String (low()) + ", " + juce::String (high()));
+        at = ready ("Drag to move", false).second;
+        st::testing::doubleClick (*c, at);
+        check (st::testing::openField (*c) == nullptr && near (low(), 5000.0f, 2.0f) && near (high(), 11000.0f, 5.0f), "the band between them has two values: a double-click resets it");
+        at = ready ("Edge of", false).second;
+        for (int i = 0; i < 200; ++i) wheel (*c, at, 0.25f);
+        check (near (low(), 6400.0f, 10.0f) && near (high(), 8000.0f, 1.0f), "one edge stops before the other: " + juce::String (low()));
+    }
+
+    // the closing line stops at the opening one
+    {
+        Window w (0, (int) style::Module::gate);
+        settle();
+        setParam (*w.p, ids::gateOpen, -40.0f); setParam (*w.p, ids::gateClose, -42.0f);
+        w.play (0.1);
+        const auto [c, at] = findHandle (*w.ed, "Close:");
+        if (c != nullptr) for (int i = 0; i < 30; ++i) wheel (*c, at, 0.25f);
+        check (near (raw (*w.p, ids::gateClose), -40.0f, 0.01f), "the gate never closes above its opening: " + juce::String (raw (*w.p, ids::gateClose)));
+    }
+
+    // the points of the EQ
+    {
+        Window w (0, (int) style::Module::eq);
+        settle();
+        auto& p = *w.p;
+        const int bell = eqband::bell2, cut = eqband::lowCut;
+        SpectrumDisplay* eq = nullptr;
+        everyChild<SpectrumDisplay> (*w.ed, [&] (SpectrumDisplay& d) { if (d.isVisible()) eq = &d; });
+        if (eq == nullptr) { check (false, "the EQ has a display"); return; }
+        auto value = [&] (int b, const char* s) { return raw (p, ids::eq (b, s)); };
+        auto ready = [&] (int b)
+        {
+            for (int i = 0; i < eqband::count; ++i) setParam (p, ids::eq (i, "on"), 1.0f);
+            setParam (p, ids::eq (b, "freq"), 1234.5f); setParam (p, ids::eq (b, "gain"), 4.0f); setParam (p, ids::eq (b, "q"), 1.5f);
+            clean (p);
+            w.play (0.1);
+            return findHandle (*w.ed, eqband::name (b) + ":").second.translated (6.0f, 0.0f);
+        };
+        auto at = ready (bell);
+        st::testing::doubleClick (*eq, at);
+        check (enter (*eq, nullptr) && near (value (bell, "freq"), 1234.5f, 0.6f) && near (value (bell, "gain"), 4.0f, 0.001f) && steps (p) == 0, "a double-click on a point changes nothing by itself");
+        st::testing::doubleClick (*eq, at);
+        for (const char* text : { "2 kHz", "-2.5", "Q 3" })
+        {
+            auto* field = st::testing::openField (*eq);
+            check (field != nullptr, juce::String ("a field for ") + text);
+            if (field == nullptr) break;
+            field->setText (text, false);
+            eq->keyPressed (juce::KeyPress (juce::KeyPress::tabKey), field);
+            settle (0.02);
+        }
+        check (near (value (bell, "freq"), 2000.0f, 2.0f) && near (value (bell, "gain"), -2.5f, 0.01f) && near (value (bell, "q"), 3.0f, 0.02f) && steps (p) == 3,
+               "Tab goes from the frequency to the gain and to Q: " + juce::String (value (bell, "freq")) + ", " + juce::String (value (bell, "gain")) + ", " + juce::String (value (bell, "q")));
+        enter (*eq, nullptr);
+
+        at = ready (bell);
+        st::testing::click (*eq, at, command);
+        check (near (value (bell, "gain"), 0.0f, 0.001f) && near (value (bell, "freq"), 1234.5f, 0.6f) && steps (p) == 1, "Cmd-click resets the gain of a point");
+        at = ready (bell);
+        eq->mouseDown (st::testing::mouseEvent (*eq, at, 1, alt));
+        check (value (bell, "on") > 0.5f, "Alt alone switches nothing yet");
+        eq->mouseUp (st::testing::mouseEvent (*eq, at, 1, alt));
+        check (value (bell, "on") < 0.5f && steps (p) == 1, "Alt-click switches a band off on release");
+        for (auto by : { juce::Point<float> (60.0f, -14.0f), juce::Point<float> (10.0f, -40.0f) })
+        {
+            at = ready (bell);
+            drag (*eq, at, by, alt);
+            const bool sideways = by.x > 20.0f, went = std::abs (value (bell, "freq") - 1234.5f) > 20.0f, rose = value (bell, "gain") > 4.5f;
+            check (value (bell, "on") > 0.5f && went == sideways && rose != sideways, "an Alt-drag holds to the axis it starts on: " + juce::String (value (bell, "freq")) + ", " + juce::String (value (bell, "gain")));
+        }
+        at = ready (bell);
+        wheel (*eq, at, 0.25f, command);
+        wheel (*eq, at, 0.25f, command | shift);
+        check (near (value (bell, "gain"), 4.25f, 0.001f) && near (value (bell, "q"), 1.5f, 0.01f), "Cmd and the wheel: the gain, 0.2 dB a notch: " + juce::String (value (bell, "gain")));
+        at = ready (cut);
+        st::testing::doubleClick (*eq, at);
+        check (enter (*eq, "90 Hz") && near (value (cut, "freq"), 90.0f, 0.1f) && value (cut, "on") > 0.5f, "a double-click on a cut types its frequency");
+        at = ready (cut);
+        st::testing::click (*eq, at, command);
+        check (near (value (cut, "freq"), 80.0f, 0.1f), "Cmd-click brings a cut back to its place");
+        at = ready (bell);
+        drag (*eq, at, { 30.0f, 30.0f }, right);
+        check (near (value (bell, "freq"), 1234.5f, 0.6f) && near (value (bell, "gain"), 4.0f, 0.001f), "the right button moves no point");
+        w.owned.reset();
+    }
+
+    // the voices on the stage move in two directions: nothing to type
+    {
+        Window w (1);
+        settle();
+        auto& p = *w.p;
+        const auto level = ids::voice (0, "level"), other = ids::voice (1, "level"), pan = ids::voice (0, "pan");
+        const float levelWas = p.param (level).getDefaultValue(), panWas = p.param (pan).getDefaultValue();
+        auto ready = [&]
+        {
+            setParam (p, ids::pairLink (0), 1.0f); setParam (p, ids::voice (0, "on"), 1.0f); setParam (p, ids::voice (1, "on"), 1.0f);
+            setParam (p, level, -20.0f); setParam (p, other, -20.0f); setParam (p, pan, -70.0f); setParam (p, ids::voice (1, "pan"), 70.0f);
+            clean (p);
+            w.play (1.0);
+            return findHandle (*w.ed, "Voice 1L:");
+        };
+        for (int mods : { 0, command, alt })
+        {
+            const auto [c, at] = ready();
+            if (c == nullptr) { check (false, "the first voice is found"); return; }
+            if (mods == 0) st::testing::doubleClick (*c, at); else st::testing::click (*c, at, mods);
+            check (near (p.param (level).getValue(), levelWas, 1.0e-4f) && near (p.param (pan).getValue(), panWas, 1.0e-4f) && st::testing::openField (*c) == nullptr && steps (p) == 1,
+                   juce::String (mods == 0 ? "a double-click" : mods == alt ? "Alt-click" : "Cmd-click") + " resets a voice");
+        }
+        const auto [c, at] = ready();
+        for (int i = 0; i < 5; ++i) wheel (*c, at, 0.25f);
+        check (near (raw (p, level), -19.0f, 0.02f) && near (raw (p, other), raw (p, level), 0.001f) && steps (p) == 1, "the wheel over a voice: its level and that of the linked one: " + juce::String (raw (p, level)));
+    }
+
+    // lists go along with the fingers, whatever the system says about the direction; switches, and with them all that changes the latency, leave the wheel alone
+    for (const bool natural : { false, true })
+    {
+        const juce::MouseWheelDetails down { 0.0f, -0.3f, natural, true, false };
+        auto p = makeProcessor();
+        PresetBrowser b (*p);
+        const auto size = st::Popover::totalSize (PresetBrowser::panelWidth, PresetBrowser::panelHeight);
+        b.setSize (size.x, size.y);
+        b.setVisible (true);
+        auto* list = b.getComponentAt (size.x - 120, size.y / 2);
+        if (list == nullptr) { check (false, "the browser has a list"); break; }
+        list->mouseWheelMove (st::testing::mouseEvent (*list, { 60.0f, 10.0f }), down);
+        st::testing::click (*list, { 60.0f, 10.0f });
+        check (p->presets.getCurrentIndex() == b.getShown()[3], "the list of presets goes down with the wheel: " + juce::String (p->presets.getCurrentIndex()));
+
+        Window w (0, 0);
+        w.play (0.5);
+        auto* row = findChild<CardRow> (*w.ed);
+        auto* card = findChild<ModuleCard> (*w.ed);
+        const int x = card->getX();
+        row->mouseWheelMove (st::testing::mouseEvent (*row, { 300.0f, 20.0f }), down);
+        w.play (1.0);
+        check (card->getX() < x - 100, "the row of cards goes on with the wheel: " + juce::String (card->getX() - x));
+        int switches = 0;
+        auto still = [&] (st::ParameterControl& s)
+        {
+            const float before = s.getParameter().getValue();
+            for (float y : { 0.3f, -0.3f }) s.mouseWheelMove (st::testing::mouseEvent (s, s.getLocalBounds().toFloat().getCentre()), { 0.0f, y, natural, false, false });
+            check (juce::exactlyEqual (s.getParameter().getValue(), before), s.getParameter().getName (48) + ": a switch leaves the wheel alone");
+            ++switches;
+        };
+        everyChild<SlideSwitch> (*w.ed, [&] (SlideSwitch& s) { still (s); });
+        everyChild<TogglePill> (*w.ed, [&] (TogglePill& s) { still (s); });
+        check (switches > 3, juce::String (switches) + " switches");
+    }
+}
+
 /** The wheel as the system sends it, through the window and with the mouse at rest: every notch reaches what the first one turned. */
 static void testWheel()
 {
@@ -2027,8 +2303,33 @@ static void testWheel()
             for (int mods : { 0, (int) juce::ModifierKeys::shiftModifier }) n = st::testing::checkWheel (p, *w.ed, frame, [&] (bool ok, const juce::String& what) { check (ok, where + ", " + what); }, mods);
             check (n > 3, where + ": " + juce::String (n) + " controls take the wheel");
 
+            // the handles of the displays and the stage move away from under the mouse
+            if (section == 0) for (auto id : { ids::essLink, ids::eqOn }) setParam (p, id, id == ids::eqOn ? 1.0f : 0.0f);
+            for (const auto& h : handles())
+            {
+                if (h.section != section || (section == 0 && h.module != module)) continue;
+                auto& prm = p.param (h.id);
+                const float before = prm.getValue(), step = h.down ? -st::feel::wheelStep : st::feel::wheelStep;
+                prm.setValueNotifyingHost (prm.convertTo0to1 (h.from));
+                juce::Thread::sleep (st::WheelTurn::pauseMs + 20);
+                for (int i = 0; i < 40; ++i) frame();
+                const auto [c, at] = findHandle (*w.ed, h.tip, h.id == ids::essHigh);
+                check (c != nullptr, where + ": " + h.tip + " is found");
+                if (c == nullptr) continue;
+                std::vector<float> was;
+                for (auto* a : p.getParameters()) was.push_back (a->getValue());
+                float to = prm.getValue();
+                for (int i = 0; i < 40; ++i) to = st::feel::wheelTarget (prm, to, step > 0.0f ? 1.0f : -1.0f);
+                st::testing::turnWheel (*c, at, 40, frame);
+                int others = 0;
+                for (auto* a : p.getParameters()) others += a != &prm && ! juce::approximatelyEqual (a->getValue(), was[(size_t) a->getParameterIndex()]) ? 1 : 0;
+                check (std::abs (prm.getValue() - prm.convertTo0to1 (prm.convertFrom0to1 (to))) < 0.002f && others == 0,
+                       where + ", 40 notches over \"" + h.tip + "\": " + prm.getCurrentValueAsText() + " of " + prm.getText (to, 32) + ", and " + juce::String (others) + " others");
+                prm.setValueNotifyingHost (before);
+            }
+
             if (section != 0 || module != (int) style::Module::eq) { screen.removeChildComponent (w.ed); continue; }
-            // the points of the EQ: the gain and the frequency stay, and so does the point
+            // the points of the EQ: with Q and the slope they stay where they are, with the gain they don't
             SpectrumDisplay* eq = nullptr;
             everyChild<SpectrumDisplay> (*w.ed, [&] (SpectrumDisplay& d) { if (d.isVisible()) eq = &d; });
             for (int b = 0; b < eqband::count; ++b) setParam (p, ids::eq (b, "on"), 1.0f);
@@ -2045,18 +2346,23 @@ static void testWheel()
                     }
                 return found > 0 ? sum / (float) found : juce::Point<float>();
             };
-            auto turnedBy = [] (int b) { return ids::eq (b, eqband::isCut (b) ? "slope" : "q"); };
             for (int mods : { 0, (int) juce::ModifierKeys::shiftModifier, (int) juce::ModifierKeys::commandModifier, (int) juce::ModifierKeys::altModifier })
                 for (int b = 0; b < eqband::count; ++b)
                 {
-                    for (int i = 0; i < eqband::count; ++i) { auto& prm = p.param (turnedBy (i)); prm.setValueNotifyingHost (eqband::isCut (i) ? 0.0f : 0.2f); }
+                    const bool gains = mods == juce::ModifierKeys::commandModifier;
+                    auto turnedBy = [gains] (int i) { return ids::eq (i, eqband::isCut (i) ? "slope" : gains ? "gain" : "q"); };
+                    for (int i = 0; i < eqband::count; ++i)
+                    {
+                        if (! eqband::isCut (i)) { setParam (p, ids::eq (i, "gain"), 0.0f); setParam (p, ids::eq (i, "q"), 0.3f); }
+                        p.param (turnedBy (i)).setValueNotifyingHost (eqband::isCut (i) ? 0.0f : 0.5f);
+                    }
                     juce::Thread::sleep (st::WheelTurn::pauseMs + 20);
                     for (int i = 0; i < 30; ++i) frame();
                     std::vector<float> before;
                     for (auto* prm : p.getParameters()) before.push_back (prm->getValue());
                     st::testing::turnWheel (*eq, pointOf (b), 60, frame, mods);
                     auto& turned = p.param (turnedBy (b));
-                    const float to = eqband::isCut (b) ? 1.0f : 0.2f + 60.0f * st::feel::wheelStep * (mods == juce::ModifierKeys::shiftModifier ? st::feel::wheelFine : 1.0f);
+                    const float to = eqband::isCut (b) ? 1.0f : gains ? 0.75f : 0.5f + 60.0f * st::feel::wheelStep * (mods == juce::ModifierKeys::shiftModifier ? st::feel::wheelFine : 1.0f);
                     int others = 0;
                     for (auto* prm : p.getParameters()) others += prm != &turned && ! juce::approximatelyEqual (prm->getValue(), before[(size_t) prm->getParameterIndex()]) ? 1 : 0;
                     check (std::abs (turned.getValue() - to) < 0.004f && others == 0, "60 notches over the point of " + eqband::name (b) + ": " + juce::String (turned.getValue()) + " of " + juce::String (to) + ", and " + juce::String (others) + " others");
@@ -2598,6 +2904,7 @@ int main (int argc, char** argv)
     if (wanted ("window")) testWindow (check);
     if (wanted ("ui")) testUi();
     if (wanted ("feel")) testFeel();
+    if (wanted ("handles")) testHandles();
     if (wanted ("wheel")) testWheel();
     if (wanted ("gone")) testGone();
     if (wanted ("editor")) testEditor();

@@ -55,8 +55,10 @@ opens the settings that are rarely needed.
   **Dynamics** evens out resonances and harsh syllables from moment to moment (Mixing only).
 - **De-Esser** compares the sibilant band with the whole voice, so it works the same on quiet and loud lines. Drag the
   band in the display, or click **Listen**.
-- **EQ**: eight bands. Drag a point, wheel for Q, double-click to reset, **Shift-Cmd-click** (Shift-Ctrl-click on Windows and Linux) to
-  invert its gain: boost to find the spot, then turn it into the same cut. **Gain Scale** turns the whole curve up or down.
+- **EQ**: eight bands. Drag a point (Option holds to one axis); the wheel over it sets Q, with Cmd the gain, and over a cut its slope.
+  Double-click types the frequency, Tab goes on to gain and Q. Cmd-click resets the gain, Option-click switches the band on or off, and
+  **Shift-Cmd-click inverts the gain**: boost to find the spot, then turn it into the same cut. (Cmd is Ctrl and Option is Alt on
+  Windows and Linux.) **Gain Scale** turns the whole curve up or down.
 - **Compressor**: **Opto** (smooth, with tube colour), **FET** (fast and forward), **Multi** (three bands pulled
   together from above and below). The level is made up automatically. **Mix** blends the dry voice back in for parallel
   compression; under More are **Attack**, **Release**, **Ignore Below** (so plosives can't pump it) and **Tube**.
@@ -75,6 +77,7 @@ interval, octave, level, pan and formant. **Edit** switches between both voices 
   on each note. In Logic use *ST Vox (MIDI)* from the *MIDI-controlled Effects* (an Audio Unit only receives MIDI there)
   and choose the vocal track as its side chain; in other hosts route a MIDI track to ST Vox.
 - With **Mute lead** only the harmonies and their effects play.
+- On the stage the wheel over a head sets its level. Double-click a voice to put it back to its place; double-click the lead to type its level.
 
 ## Effects
 
@@ -97,9 +100,9 @@ interval, octave, level, pan and formant. **Edit** switches between both voices 
   sets every other ST Vox in the session the same way. One click puts the whole song into Tracking and back.
 - **Locks**: presets leave everything with a closed lock alone. Input, voice, monitoring and key are locked at first.
   The padlocks appear while the mouse is over the bar.
-- Controls: drag or use the wheel, Shift for fine steps with both (also in the displays), double-click to type a value, Command-click
-  (Ctrl-click on Windows and Linux) or Option-click to reset, right-click for more. While a value turns the pointer is hidden;
-  afterwards it is back where the drag began.
+- Controls, and the lines and handles in the displays: drag or use the wheel, Shift for fine steps with both, double-click to type a
+  value, Command-click (Ctrl-click on Windows and Linux) or Option-click to reset, right-click for more. A threshold line can be taken
+  anywhere along it. While a control turns the pointer is hidden; afterwards it is back where the drag began.
 - CPU at 48 kHz on an Apple Silicon Mac: 0.2 % of a core for Init, about 4.5 % with everything on.
 
 ## Build

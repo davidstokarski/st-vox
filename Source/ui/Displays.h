@@ -51,7 +51,7 @@ public:
     void shown (bool) override;
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override { hoverNote = -1; refresh(); }
+    void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
     void mouseDown (const juce::MouseEvent&) override;
 
 private:
@@ -62,6 +62,7 @@ private:
     juce::String note;
     float tagY = 0.0f;                  // where the name of the sung note stands
     int hoverNote = -1;
+    void setHover (int note);
     int64_t lastVoiced = -1;            // the newest frame with a voice in it
     bool traces = false;                // is there any voice in the picture
     juce::Rectangle<int> lastTag;       // the note at the head of the traces, as it was drawn last
@@ -100,11 +101,12 @@ public:
     void tick (double dt) override;
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override { hover = -1; refresh(); }
+    void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
     const style::Module module;
@@ -113,10 +115,16 @@ private:
     st::SmoothScroll scroll;
     float reduction = 0.0f;
     int hover = -1, dragged = -1;
+    void setHover (int item);
     st::PointerTrail trail;
-    float from = 0.0f, low = 0.0f, high = 0.0f;       // the line (on the screen) and the band (Hz) when the drag began
+    float from = 0.0f;                                // the line (on the screen)...
+    juce::Range<float> fromBand;                      // ...and the band (Hz) when the drag began
     juce::RangedAudioParameter* dragParam = nullptr;
     void letGo();
+    st::WheelTurn wheelTurn;
+    int wheelItem = -1;
+    st::ValueEntry entry;
+    int typed = -1;                                   // the item `entry` belongs to
 
     struct Point { float in, out, gain; };
     std::vector<Point> points, slopes;
@@ -144,14 +152,22 @@ private:
     juce::Rectangle<float> ribbon() const { return juce::Rectangle<float> (540.0f, 22.0f).withCentre ({ (float) getWidth() * 0.5f, floor - 18.0f }); }
     float ribbonX (float hz) const;
     int hitTestItem (juce::Point<float>) const;      // 0.. = line, 10 / 11 = band edges, 12 = the band
-    void setLine (int line, float db);
+    /** What a drag or the wheel moves: linked edges go together. */
+    int movedBy (int item) const { return (item == 10 || item == 11) && isOn (proc, ids::essLink) ? 12 : item; }
+    void setLine (float db);
+    /** Both edges after one of them, or both, went from `from` by `ratio`. */
+    juce::Range<float> bandAfter (int item, juce::Range<float> from, float ratio) const;
+    juce::Range<float> band() const { return { raw (proc, ids::essLow), raw (proc, ids::essHigh) }; }
+    void setItem (int item, float normalised);
+    void resetItem (int item);
+    void showBandMenu();
     juce::RangedAudioParameter* paramFor (int item) const;
 };
 
 //==============================================================================
 /** Shape, EQ and Saturation: live spectrum (grey) with curves: warm white for what you set, purple for what is done to the
     voice. */
-class SpectrumDisplay : public Display, public juce::SettableTooltipClient
+class SpectrumDisplay : public Display, public juce::SettableTooltipClient, public juce::KeyListener
 {
 public:
     SpectrumDisplay (StVoxProcessor&, style::Module);
@@ -161,7 +177,7 @@ public:
     void resized() override;
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { if (dragged < 0) setHover (-1); }
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -172,6 +188,10 @@ public:
     int getSelectedBand() const noexcept { return selected; }
     void selectBand (int);
     std::function<void (int)> onBandSelected;
+    /** Opens a field beside a band's point: 0 frequency, 1 gain, 2 Q (a cut has only its frequency). Tab goes on to the next one. */
+    void typeBand (int band, int field = 0);
+    using juce::Component::keyPressed;
+    bool keyPressed (const juce::KeyPress&, juce::Component*) override;
     /** EQ: +-12 or +-24 dB. Kept with the session. */
     float getRange() const;
     void setRange (float);
@@ -180,12 +200,18 @@ private:
     const style::Module module;
     st::SpectrumAnalyzer before, after;
     int selected = eqband::bell2, hover = -1, dragged = -1;
+    void setHover (int item);
     bool moved = false, listening = false;
+    bool pendingToggle = false;                // Alt was held at the press: a click switches the band
+    enum class Along { both, x, y } along = Along::both;      // Alt holds a drag to one axis
     st::Animated gainRange;
     juce::Point<float> from;                   // the handle when the drag began
     float fromGain = 0.0f;                     // ...and the gain
     st::PointerTrail trail;
     st::WheelTurn wheelTurn;
+    int wheelItem = -1;
+    st::ValueEntry entry;
+    int entryBand = 0, entryField = 0;
     std::unique_ptr<juce::ParameterAttachment> freqEdit, gainEdit;
     float sweep = 0.0f;
     std::array<float, Shape::kDynBands> dyn {};
@@ -201,6 +227,8 @@ private:
     juce::Point<float> handle (int band, const EngineSettings&) const;
     juce::Rectangle<float> listenButton (const EngineSettings&) const;
     int bandAt (juce::Point<float>) const;
+    int itemAt (juce::Point<float>) const;           // EQ: a band, or 100 = the listen button; saturation: 0 = the low cut
+    juce::Rectangle<float> cutTagArea (const EngineSettings&) const;
     using Columns = ColumnRaster::Columns;
     Columns across, level, zero, curveY, other, threads, behind, sides, dots, voiceY, targetY;
     bool curveStale = true;
@@ -212,7 +240,7 @@ private:
     void render() override;
     void releasePictures() override;
     bool isOnNow (const EngineSettings&) const;
-    bool hasLowCut (const EngineSettings& s) const { return s.sat.lowCut > 20.5f || hover == 0 || dragged == 0; }
+    bool hasLowCut (const EngineSettings& s) const { return s.sat.lowCut > 20.5f || hover == 0 || dragged == 0 || entry.isOpen(); }
     void renderSpectrum (const EngineSettings&, bool on);
     void prepareShape (const EngineSettings&);
     void renderShape (bool on);
@@ -234,6 +262,7 @@ private:
     juce::Rectangle<float> box() const { const float size = juce::jmin (270.0f, (float) getHeight() - 52.0f); return juce::Rectangle<float> (size, size).withPosition ((float) getWidth() - size - 18.0f, 32.0f); }
     void showBandMenu (int band);
     void invertGain (int band);
+    void resetCut();
     void stopListening();
     void letGo();
 };

@@ -799,7 +799,7 @@ void CardRow::paintOverChildren (juce::Graphics& g)
 void CardRow::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
 {
     const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY;
-    scroll.setTarget (juce::jlimit (0.0f, limit(), scroll.target - d * (w.isReversed ? -1.0f : 1.0f) * 600.0f));
+    scroll.setTarget (juce::jlimit (0.0f, limit(), scroll.target - d * 600.0f));
 }
 
 void CardRow::mouseMove (const juce::MouseEvent& e)

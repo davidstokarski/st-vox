@@ -362,7 +362,7 @@ void PresetBrowser::List::mouseDoubleClick (const juce::MouseEvent& e)
 
 void PresetBrowser::List::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    scroll = juce::jlimit (0.0f, limit(), scroll - w.deltaY * (w.isReversed ? -1.0f : 1.0f) * 300.0f);
+    scroll = juce::jlimit (0.0f, limit(), scroll - w.deltaY * 300.0f);
     hover = rowAt (e.position.y);
     repaint();
 }

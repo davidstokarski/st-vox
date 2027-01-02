@@ -13,6 +13,12 @@ inline int choice (const StVoxProcessor& p, const juce::String& id) { return juc
 /** Sets parameters to plain values as one named undo step. */
 void setParams (StVoxProcessor&, const juce::String& undoName, std::initializer_list<std::pair<juce::String, float>>);
 
+/** What the handles that a display draws itself have in common with a control: a whole gesture to a value (0..1), one undo step that
+    is named after the parameter and its new value... */
+void setValue (StVoxProcessor&, juce::RangedAudioParameter&, float normalised);
+/** ...and typing it in a field over `area`. `name` stands before the value ("Q "). An emptied or untouched field applies nothing. */
+juce::TextEditor& typeValue (st::ValueEntry&, juce::Component& over, juce::Rectangle<int> area, juce::RangedAudioParameter&, std::function<void (float normalised)> apply, const juce::String& name = {});
+
 /** Switches a note of the scale on or off. Editing a factory scale turns it into the custom one first. The last note stays. */
 void toggleScaleNote (StVoxProcessor&, int pitchClass);
 

@@ -15,6 +15,29 @@ void setParams (StVoxProcessor& p, const juce::String& undoName, std::initialize
     }
 }
 
+void setValue (StVoxProcessor& p, juce::RangedAudioParameter& prm, float normalised)
+{
+    st::WheelTurn::endAny();
+    st::ValueEntry::closeAny();
+    juce::ParameterAttachment edit (prm, [] (float) {}, &p.undoManager);
+    st::gesture::set (prm, edit, &p.undoManager, normalised);
+}
+
+juce::TextEditor& typeValue (st::ValueEntry& entry, juce::Component& over, juce::Rectangle<int> area, juce::RangedAudioParameter& prm, std::function<void (float)> apply, const juce::String& name)
+{
+    const auto& t = st::Theme::get();
+    auto& field = entry.open (over, area, name + prm.getText (prm.getValue(), 32), [&prm, name, apply = std::move (apply)] (const juce::String& typed)
+    {
+        if (const auto v = st::params::readValue (prm, typed.startsWithIgnoreCase (name) ? typed.substring (name.length()) : typed)) apply (*v);
+    });
+    field.setIndents (4, 0);
+    field.setColour (juce::TextEditor::backgroundColourId, t.bg1);
+    field.setColour (juce::TextEditor::outlineColourId, style::controlColour().withAlpha (0.5f));
+    field.setColour (juce::TextEditor::focusedOutlineColourId, style::controlColour().withAlpha (0.8f));
+    over.repaint();
+    return field;
+}
+
 void toggleScaleNote (StVoxProcessor& p, int pitchClass)
 {
     pitchClass = ((pitchClass % 12) + 12) % 12;

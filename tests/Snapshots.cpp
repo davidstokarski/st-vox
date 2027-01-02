@@ -32,6 +32,21 @@ void typeValues (juce::Component& c, int& count, int nth)
     for (auto* child : juce::Array<juce::Component*> (c.getChildren())) typeValues (*child, count, nth);
 }
 
+/** The same for the handle of a display, or of the stage, whose tooltip begins like this. */
+bool typeHandle (juce::Component& c, const juce::String& tip)
+{
+    if (! c.isVisible()) return false;
+    if (auto* t = dynamic_cast<juce::TooltipClient*> (&c); t != nullptr && (dynamic_cast<Display*> (&c) != nullptr || dynamic_cast<HarmonyStage*> (&c) != nullptr))
+        for (float x = 6.0f; x < (float) c.getWidth(); x += 4.0f)
+            for (float y = 10.0f; y < (float) c.getHeight(); y += 3.0f)
+            {
+                c.mouseMove (st::testing::mouseEvent (c, { x, y }));
+                if (t->getTooltip().startsWith (tip)) { st::testing::doubleClick (c, { x + 2.0f, y + 2.0f }); return true; }
+            }
+    for (auto* child : juce::Array<juce::Component*> (c.getChildren())) if (typeHandle (*child, tip)) return true;
+    return false;
+}
+
 /** A synthetic singer, streamed block by block in a loop. */
 void feed (StVoxProcessor& p, int blocks, int blockSize, bool midiChord = false)
 {
@@ -241,6 +256,11 @@ struct SnapshotApp : juce::JUCEApplicationBase
         add ({ [=] { wet(); }, "36_small_effects", 0.75f, Section::effects });
         add ({ chain, "37_save_prompt", 1.0f, Section::correction, Module::tune, [] (StVoxEditor& e) { st::TextPrompt::show (e.getContent(), "Save preset", "My Voice", "Save", [] (const juce::String&) {}); } });
         add ({ chain, "38_bypassed_multiview", 1.0f, Section::correction, Module::tune, [&p] (StVoxEditor& e) { e.openMultiView(); setParam (p, ids::bypass, 1.0f); setParam (p, ids::effectsOn, 0.0f); } });
+        struct Typed { const char *name, *tip; Section section; Module module; };
+        for (const auto& t : { Typed { "39_typing_gate", "Close:", Section::correction, Module::gate }, Typed { "40_typing_deess", "Edge of", Section::correction, Module::deEsser },
+                               Typed { "41_typing_eq", "Bell 2", Section::correction, Module::eq }, Typed { "42_typing_comp", "Threshold", Section::correction, Module::compressor },
+                               Typed { "43_typing_sat", "Low Cut", Section::correction, Module::saturation }, Typed { "44_typing_lead", "The lead", Section::harmonies, Module::tune } })
+            add ({ chain, t.name, 1.0f, t.section, t.module, {}, 60, false, [tip = juce::String (t.tip)] (StVoxEditor& e) { typeHandle (e.getContent(), tip); } });
         // the pictures in docs/: --snapshot docs docs_
         add ({ [=, &p] { preset ("Polished Pop"); p.startShapeAnalysis(); }, "docs_screenshot", 1.0f, Section::correction, Module::tune });
         add ({ [=] { preset ("Full Triad"); }, "docs_harmonies", 1.0f, Section::harmonies });

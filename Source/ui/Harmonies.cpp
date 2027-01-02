@@ -231,7 +231,7 @@ void HarmonyStage::tick (double dt)
 
     // what a voice is, while the pointer is on it
     const int item = dragged >= 0 ? dragged : hover;
-    if (item >= 0)
+    if (item >= 0 && ! entry.isOpen())
     {
         const auto text = hintText (item);
         const auto c = item == lead ? main.look.at : voices[(size_t) item].look.at;
@@ -401,15 +401,17 @@ void HarmonyStage::paint (juce::Graphics& g)
 
 void HarmonyStage::mouseMove (const juce::MouseEvent& e)
 {
-    const int now = itemAt (e.position);
+    if (! wheelTurn.isResting (e)) setHover (itemAt (e.position));
+}
+
+void HarmonyStage::setHover (int now)
+{
     if (now == hover) return;
     hover = now;
     setMouseCursor (now < 0 ? juce::MouseCursor::NormalCursor : now < lead && ! isOn (proc, ids::voice (now, "on")) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::DraggingHandCursor);
-    setTooltip (now < 0 ? juce::String() : now == lead ? "The lead vocal: drag up or down for its level, double-click to reset, right-click to mute"
-                : "Voice " + voiceName (now) + ": drag for pan and level, double-click to reset, right-click to switch it off and for more");
+    setTooltip (now < 0 ? juce::String() : now == lead ? juce::String ("The lead vocal: drag up or down or use the wheel for its level (Shift = fine), double-click types it, ") + st::platform::kCmdKey + "-click resets it, right-click to mute"
+                : "Voice " + voiceName (now) + ": drag for pan and level, wheel for the level (Shift = fine), double-click to reset, right-click to switch it off and for more");
 }
-
-void HarmonyStage::mouseExit (const juce::MouseEvent&) { if (dragged < 0) hover = -1; }
 
 void HarmonyStage::switchVoice (int v, bool on)
 {
@@ -420,21 +422,16 @@ void HarmonyStage::switchVoice (int v, bool on)
 
 void HarmonyStage::showMenu (int item)
 {
-    juce::PopupMenu m;
     if (item == lead)
     {
-        m.addSectionHeader ("Lead vocal");
-        m.addItem (1, "Mute", true, isOn (proc, ids::mainMute));
-        m.addItem (2, "Reset level");
-        st::showMenu (m, this, [safe = juce::Component::SafePointer<HarmonyStage> (this)] (int id)
+        st::showParameterMenu (*this, proc.param (ids::mainLevel), [this] { resetItem (lead); }, [this] (juce::PopupMenu& menu)
         {
-            if (safe == nullptr) return;
-            auto& p = safe->proc;
-            if (id == 1) setParams (p, "Main Vocal Mute", { { ids::mainMute, isOn (p, ids::mainMute) ? 0.0f : 1.0f } });
-            if (id == 2) setParams (p, "Main Vocal Level", { { ids::mainLevel, 0.0f } });
-        }, true);
+            const bool muted = isOn (proc, ids::mainMute);
+            menu.addItem ("Mute", true, muted, [this, muted] { setValue (proc, proc.param (ids::mainMute), muted ? 0.0f : 1.0f); });
+        });
         return;
     }
+    juce::PopupMenu m;
     const bool on = isOn (proc, ids::voice (item, "on"));
     auto& soloed = proc.getEngine().soloVoices;
     const int bits = linked (item) ? 3 << (item & ~1) : 1 << item;
@@ -457,11 +454,14 @@ void HarmonyStage::showMenu (int item)
 
 void HarmonyStage::mouseDown (const juce::MouseEvent& e)
 {
+    st::WheelTurn::endAny();
+    if (e.getNumberOfClicks() < 3) st::ValueEntry::closeAny();       // what was typed comes before this gesture
     const int item = itemAt (e.position);
     if (item < 0) return;
     if (item != lead && onSelect) onSelect (item);
     if (e.mods.isPopupMenu()) { showMenu (item); return; }
     if (item != lead && ! isOn (proc, ids::voice (item, "on"))) { switchVoice (item, true); return; }
+    if (e.mods.isCommandDown() || e.mods.isAltDown()) { resetItem (item); return; }
     dragged = item;
     moved = false;
     from = item == lead ? leadPosition() : positionOf (item);
@@ -523,12 +523,30 @@ void HarmonyStage::mouseUp (const juce::MouseEvent& e)
 
 void HarmonyStage::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (const int item = itemAt (e.position); item >= 0) resetItem (item);
+    const int item = itemAt (e.position);
+    if (item < 0 || e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
+    if (item != lead) { resetItem (item); return; }              // it moves in two directions: nothing to type
+    auto& p = proc.param (ids::mainLevel);
+    typeValue (entry, *this, juce::Rectangle<float> (76.0f, 21.0f).withCentre (leadPosition().translated (0.0f, -41.0f)).toNearestInt(), p, [this, &p] (float v) { setValue (proc, p, v); });
+}
+
+void HarmonyStage::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (! wheelTurn.goesOn (e) || wheelItem < 0) wheelItem = itemAt (e.position);
+    const int item = wheelItem;
+    if (item < 0 || dragged >= 0 || (item != lead && ! isOn (proc, ids::voice (item, "on")))) { juce::Component::mouseWheelMove (e, w); return; }
+    auto& p = proc.param (item == lead ? ids::mainLevel : ids::voice (item, "level"));
+    if (! wheelTurn.turn (p, &proc.undoManager, e, w) || item == lead || ! linked (item)) return;
+    auto& other = proc.param (ids::voice (item ^ 1, "level"));
+    other.beginChangeGesture();
+    other.setValueNotifyingHost (p.getValue());
+    other.endChangeGesture();
+    st::gesture::nameStep (p, &proc.undoManager);                // the same step
 }
 
 void HarmonyStage::resetItem (int item)
 {
-    if (item == lead) { setParams (proc, "Main Vocal Level", { { ids::mainLevel, 0.0f } }); return; }
+    if (item == lead) { auto& p = proc.param (ids::mainLevel); setValue (proc, p, p.getDefaultValue()); return; }
     auto def = [this] (int v, const char* s) { auto& p = proc.param (ids::voice (v, s)); return p.convertFrom0to1 (p.getDefaultValue()); };
     const int other = item ^ 1;
     if (linked (item)) setParams (proc, "Harmony " + juce::String (item / 2 + 1) + "  reset", { { ids::voice (item, "pan"), def (item, "pan") }, { ids::voice (item, "level"), def (item, "level") },

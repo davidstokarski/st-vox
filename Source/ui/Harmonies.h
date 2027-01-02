@@ -21,11 +21,12 @@ public:
 
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { if (dragged < 0) setHover (-1); }
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     /** What never moves behind the stage: the graphite, the rings around the lead and the floor. */
     static void paintFloor (juce::Graphics&, juce::Rectangle<float>);
@@ -37,9 +38,13 @@ private:
     StVoxProcessor& proc;
     static constexpr int lead = 100;
     int hover = -1, dragged = -1, selected = 0;
+    void setHover (int item);
     bool moved = false;
     juce::Point<float> from;                                     // the head when the drag began
     st::PointerTrail trail;
+    st::WheelTurn wheelTurn;
+    int wheelItem = -1;
+    st::ValueEntry entry;                                        // the level of the lead
     struct Edit { std::unique_ptr<juce::ParameterAttachment> pan, level; };
     std::array<Edit, 2> edits;                                   // the voice and its linked partner
     void letGo();

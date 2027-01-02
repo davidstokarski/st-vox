@@ -23,7 +23,8 @@ Plugin-specific notes:
   (`style::paintLabel`), one card grid (`ModuleDetail`, also used by the harmonies). Rarely needed controls sit behind More,
   locks and copy buttons appear on hover. Everything is drawn by us. No third-party names, presets, icons or artwork.
 - Every drag and the wheel go through the shell's `Gestures.h`: `DragControl` has a `st::ValueDrag`, handles in the displays and on the stage
-  stay under the pointer with a `st::PointerTrail` (Shift = fine). No speeds of our own.
+  stay under the pointer with a `st::PointerTrail` (Shift = fine). No speeds of our own. The handles answer like a control, too:
+  `typeValue()` and `setValue()` in `Common.h`, `st::showParameterMenu`, and a `st::WheelTurn` that stays with the handle it turns.
 - A frame of the whole window stays under 10 ms at 2x (the "editor" test measures it; `--paint-profile` shows where the time
   goes, component by component). Soft shadows and gradients are what costs: `style::paintCard` draws a card's glass once per
   size into the image cache, do the same for other static gradients. On Windows, pictures live on the graphics card: test

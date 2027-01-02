@@ -172,7 +172,11 @@ int PitchDisplay::noteAt (juce::Point<float> p) const
 
 void PitchDisplay::mouseMove (const juce::MouseEvent& e)
 {
-    const int n = noteAt (e.position);
+    setHover (noteAt (e.position));
+}
+
+void PitchDisplay::setHover (int n)
+{
     if (n == hoverNote) return;
     hoverNote = n;
     setMouseCursor (n >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
@@ -448,7 +452,7 @@ juce::RangedAudioParameter* DynamicsDisplay::paramFor (int item) const
     return &proc.param (compAmountId ((CompType) choice (proc, ids::compType)));
 }
 
-void DynamicsDisplay::setLine (int item, float db)
+void DynamicsDisplay::setLine (float db)
 {
     if (module == Module::compressor)
     {
@@ -457,56 +461,98 @@ void DynamicsDisplay::setLine (int item, float db)
         return;
     }
     dragParam->setValueNotifyingHost (dragParam->convertTo0to1 (db <= lowest() + 0.5f ? limits::gateOff : db));
-    juce::ignoreUnused (item);
+}
+
+juce::Range<float> DynamicsDisplay::bandAfter (int item, juce::Range<float> was, float ratio) const
+{
+    const auto lows = proc.param (ids::essLow).getNormalisableRange().getRange(), highs = proc.param (ids::essHigh).getNormalisableRange().getRange();
+    const float lo = was.getStart(), hi = was.getEnd();
+    if (item == 10) return was.withStart (lows.clipValue (juce::jmin (hi * 0.8f, lo * ratio)));
+    if (item == 11) return was.withEnd (highs.clipValue (juce::jmax (lo * 1.25f, hi * ratio)));
+    // the band keeps its width at the ends of both
+    const float both = juce::jlimit (juce::jmax (lows.getStart() / lo, highs.getStart() / hi), juce::jmin (lows.getEnd() / lo, highs.getEnd() / hi), ratio);
+    return { lo * both, hi * both };
+}
+
+/** A value that was typed, or the default. */
+void DynamicsDisplay::setItem (int item, float normalised)
+{
+    auto& p = *paramFor (item);
+    if (item < 10) { setValue (proc, p, normalised); return; }
+    const auto was = band(), to = bandAfter (movedBy (item), was, p.convertFrom0to1 (normalised) / (item == 11 ? was.getEnd() : was.getStart()));
+    if (movedBy (item) == 12) setParams (proc, "De-Esser Band", { { ids::essLow, to.getStart() }, { ids::essHigh, to.getEnd() } });
+    else setValue (proc, p, p.convertTo0to1 (item == 11 ? to.getEnd() : to.getStart()));
+}
+
+void DynamicsDisplay::resetItem (int item)
+{
+    auto def = [this] (const juce::String& id) { auto& p = proc.param (id); return p.convertFrom0to1 (p.getDefaultValue()); };
+    if (movedBy (item) == 12) setParams (proc, "De-Esser Band", { { ids::essLow, def (ids::essLow) }, { ids::essHigh, def (ids::essHigh) } });
+    else setItem (item, paramFor (item)->getDefaultValue());
+}
+
+void DynamicsDisplay::showBandMenu()
+{
+    juce::PopupMenu m;
+    const bool linked = isOn (proc, ids::essLink);
+    m.addSectionHeader ("De-Esser Band");
+    m.addItem ("Link the edges", true, linked, [this, linked] { setValue (proc, proc.param (ids::essLink), linked ? 0.0f : 1.0f); });
+    m.addItem ("Reset band", [this] { resetItem (12); });
+    st::showMenu (m, this, {}, true);
 }
 
 void DynamicsDisplay::mouseMove (const juce::MouseEvent& e)
 {
-    const int h = hitTestItem (e.position);
+    if (! wheelTurn.isResting (e)) setHover (hitTestItem (e.position));
+}
+
+void DynamicsDisplay::setHover (int h)
+{
     if (h != hover)
     {
         hover = h;
         setMouseCursor (h < 0 ? juce::MouseCursor::NormalCursor : h >= 10 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::UpDownResizeCursor);
-        setTooltip (h == 12 ? "Drag to move the band the de-esser listens to" : h >= 10 ? "Drag: edge of the band the de-esser listens to"
-                    : h == 1 ? "Close: below this level the gate shuts (after Hold)" : h == 0 && module == Module::gate ? "Open: the gate opens above this level"
-                    : h == 0 ? "Threshold: drag down for more compression" : juce::String());
+        const auto how = juce::String (" Drag it or use the wheel (Shift = fine), double-click types it, ") + st::platform::kCmdKey + "-click resets it, right-click for more";
+        setTooltip (h == 12 ? juce::String ("Drag to move the band the de-esser listens to, or use the wheel (Shift = fine). Double-click resets it, right-click for more")
+                    : h >= 10 ? "Edge of the band the de-esser listens to." + how
+                    : h == 1 ? "Close: below this level the gate shuts (after Hold)." + how : h == 0 && module == Module::gate ? "Open: the gate opens above this level." + how
+                    : h == 0 ? "Threshold: lower is more compression." + how : juce::String());
         refresh();
     }
 }
 
 void DynamicsDisplay::mouseDown (const juce::MouseEvent& e)
 {
-    dragged = hitTestItem (e.position);
-    if ((dragged == 10 || dragged == 11) && isOn (proc, ids::essLink)) dragged = 12;      // linked edges move together
+    const int item = hitTestItem (e.position);
+    st::WheelTurn::endAny();
+    if (e.getNumberOfClicks() < 3) st::ValueEntry::closeAny();       // what was typed comes before this gesture
+    if (item < 0) return;
+    if (e.mods.isPopupMenu())
+    {
+        if (item == 12) showBandMenu(); else st::showParameterMenu (*this, *paramFor (item), [this, item] { resetItem (item); });
+        return;
+    }
+    if (e.mods.isCommandDown() || e.mods.isAltDown()) { resetItem (item); return; }
+    dragged = movedBy (item);
     dragParam = paramFor (dragged);
-    if (dragParam == nullptr) return;
     proc.undoManager.beginNewTransaction (dragged == 12 ? juce::String ("De-Esser Band") : dragParam->getName (48));
     dragParam->beginChangeGesture();
     if (dragged == 12) proc.param (ids::essHigh).beginChangeGesture();
     trail.begin (e);
     if (dragged < 10) from = yOf (lines()[(size_t) dragged].db);
-    low = raw (proc, ids::essLow);
-    high = raw (proc, ids::essHigh);
+    fromBand = band();
 }
 
 void DynamicsDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragParam == nullptr) return;
     const auto way = trail.move (e);
-    if (dragged < 10) { setLine (dragged, dbAt (from + way.y)); refresh(); return; }
+    if (dragged < 10) { setLine (dbAt (from + way.y)); refresh(); return; }
 
-    const float ratio = std::pow (20.0f, way.x / ribbon().getWidth());
-    auto set = [&] (const juce::String& id, float hz) { auto& p = proc.param (id); p.setValueNotifyingHost (p.convertTo0to1 (p.getNormalisableRange().getRange().clipValue (hz))); };
-    if (dragged == 10) set (ids::essLow, juce::jmin (high * 0.8f, low * ratio));
-    else if (dragged == 11) set (ids::essHigh, juce::jmax (low * 1.25f, high * ratio));
-    else
-    {
-        // the band keeps its width at the ends of both
-        const auto lows = proc.param (ids::essLow).getNormalisableRange(), highs = proc.param (ids::essHigh).getNormalisableRange();
-        const float both = juce::jlimit (juce::jmax (lows.start / low, highs.start / high), juce::jmin (lows.end / low, highs.end / high), ratio);
-        set (ids::essLow, low * both);
-        set (ids::essHigh, high * both);
-    }
+    const auto to = bandAfter (dragged, fromBand, std::pow (20.0f, way.x / ribbon().getWidth()));
+    auto set = [this] (const juce::String& id, float hz) { auto& p = proc.param (id); p.setValueNotifyingHost (p.convertTo0to1 (hz)); };
+    if (dragged != 11) set (ids::essLow, to.getStart());
+    if (dragged != 10) set (ids::essHigh, to.getEnd());
     refresh();
 }
 
@@ -528,8 +574,43 @@ void DynamicsDisplay::letGo()
 void DynamicsDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const int item = hitTestItem (e.position);
-    if (item == 12) { setParams (proc, "De-Esser Band", { { ids::essLow, 5000.0f }, { ids::essHigh, 11000.0f } }); return; }
-    if (auto* p = paramFor (item)) setParams (proc, p->getName (48), { { p->paramID, p->convertFrom0to1 (p->getDefaultValue()) } });
+    if (item < 0 || e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
+    if (item == 12) { resetItem (item); return; }
+    auto& p = *paramFor (item);
+    const auto area = item < 10 ? pill (item) : juce::Rectangle<float> (72.0f, 20.0f).withCentre ({ ribbonX (p.convertFrom0to1 (p.getValue())), ribbon().getCentreY() });
+    typeValue (entry, *this, area.getSmallestIntegerContainer(), p, [this, item] (float v) { setItem (item, v); });
+    typed = item;
+}
+
+void DynamicsDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (! wheelTurn.goesOn (e) || wheelItem < 0) wheelItem = hitTestItem (e.position);
+    const int item = movedBy (wheelItem);
+    if (item < 0 || dragParam != nullptr) { juce::Component::mouseWheelMove (e, w); return; }
+    const float steps = st::feel::wheelSteps (e, w);
+    auto& p = *paramFor (item);
+    if (item < 10)
+    {
+        // the line goes up with the wheel, as with a drag: for the compressor that is less. The gate never closes above its opening
+        std::optional<juce::Range<float>> room;
+        if (item == 1) room = juce::Range<float> (limits::gateOff, raw (proc, ids::gateOpen));
+        wheelTurn.turnBy (p, &proc.undoManager, module == Module::compressor ? -steps : steps, room);
+    }
+    else
+    {
+        const auto was = band(), least = bandAfter (item, was, 0.01f), most = bandAfter (item, was, 100.0f);
+        const auto room = item == 11 ? juce::Range<float> (least.getEnd(), most.getEnd()) : juce::Range<float> (least.getStart(), most.getStart());
+        if (wheelTurn.turnBy (p, &proc.undoManager, steps, room) && item == 12)
+        {
+            auto& other = proc.param (ids::essHigh);
+            other.beginChangeGesture();
+            other.setValueNotifyingHost (other.convertTo0to1 (was.getEnd() * raw (proc, ids::essLow) / was.getStart()));
+            other.endChangeGesture();
+            st::gesture::nameStep (p, &proc.undoManager);             // the same step
+            proc.undoManager.setCurrentTransactionName ("De-Esser Band");
+        }
+    }
+    refresh();
 }
 
 void DynamicsDisplay::tick (double dt)
@@ -754,6 +835,7 @@ void DynamicsDisplay::paint (juce::Graphics& g)
     const auto all = lines();
     for (int i = (int) all.size(); --i >= 0;)
     {
+        if (typed == i && entry.isOpen()) continue;
         const bool active = hover == i || dragged == i;
         const auto r = pill (i);
         grips[(size_t) i].paint (g, *this, r.expanded (12.0f).getSmallestIntegerContainer(), { { active ? 1.0f : 0.0f, r.getY() }, all[(size_t) i].text },
@@ -1356,7 +1438,7 @@ void SpectrumDisplay::paintEq (juce::Graphics& g)
 
     // what the selected (or hovered) band does, and its listen button
     const int shownBand = hover >= 0 && hover < eqband::count ? hover : selected;
-    if (hover >= 0 || dragged >= 0)
+    if ((hover >= 0 || dragged >= 0) && ! entry.isOpen())
     {
         const auto& band = s.eq.bands[(size_t) shownBand];
         const auto c = handle (shownBand, s);
@@ -1396,7 +1478,7 @@ void SpectrumDisplay::paintSaturation (juce::Graphics& g)
         cutHandle.paint (g, *this, juce::Rectangle<float> (24.0f, 32.0f).withCentre ({ x, floor * 0.5f }).getSmallestIntegerContainer(), { { x, active ? 1.0f : 0.0f }, {} },
                          [&] (juce::Graphics& into) { drawHandle (into, { x, floor * 0.5f }, active); });
         const auto text = s.lowCut <= 20.5f ? juce::String ("Low Cut") : "Clean below " + st::params::formatHz (s.lowCut);
-        const auto r = juce::Rectangle<float> (138.0f, 20.0f).withPosition (juce::jlimit (8.0f, (float) getWidth() - 146.0f, x + 10.0f), floor - 40.0f);
+        const auto r = cutTagArea (settings);
         cutTag.paint (g, *this, r.expanded (2.0f).getSmallestIntegerContainer(), { { r.getX() }, text }, [&] (juce::Graphics& into) { drawTag (into, text, r, t.textDim, 11.2f); });
     }
 
@@ -1475,32 +1557,49 @@ void SpectrumDisplay::paintSaturation (juce::Graphics& g)
 }
 
 //==============================================================================
+juce::Rectangle<float> SpectrumDisplay::cutTagArea (const EngineSettings& s) const
+{
+    return juce::Rectangle<float> (138.0f, 20.0f).withPosition (juce::jlimit (8.0f, (float) getWidth() - 146.0f, xOf (s.sat.lowCut) + 10.0f), floor - 40.0f);
+}
+
+int SpectrumDisplay::itemAt (juce::Point<float> p) const
+{
+    if (module == Module::saturation) return p.y < floor && std::abs (p.x - xOf (raw (proc, ids::satLowCut))) < 7.0f ? 0 : -1;
+    if (module != Module::eq || p.y >= floor + 20.0f) return -1;
+    if (const int b = bandAt (p); b >= 0) return b;
+    return (hover == selected || hover == 100) && listenButton (proc.readSettings()).expanded (6.0f).contains (p) ? 100 : -1;
+}
+
 void SpectrumDisplay::mouseMove (const juce::MouseEvent& e)
 {
-    int now = -1;
-    if (module == Module::eq && e.position.y < floor + 20.0f)
-    {
-        now = bandAt (e.position);
-        if (now < 0 && (hover == selected || hover == 100) && listenButton (proc.readSettings()).expanded (6.0f).contains (e.position)) now = 100;
-    }
-    else if (module == Module::saturation && e.position.y < floor && std::abs (e.position.x - xOf (raw (proc, ids::satLowCut))) < 7.0f) now = 0;
+    if (! wheelTurn.isResting (e)) setHover (itemAt (e.position));
+}
+
+void SpectrumDisplay::setHover (int now)
+{
     if (now == hover) return;
     hover = now;
     setMouseCursor (now < 0 ? juce::MouseCursor::NormalCursor : module == Module::saturation ? juce::MouseCursor::LeftRightResizeCursor
                     : now == 100 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::DraggingHandCursor);
-    setTooltip (now < 0 ? juce::String() : now == 100 ? "Hold to hear only this band's range" : module == Module::saturation ? "Low Cut: below this the voice stays clean"
-                : eqband::name (now) + ": drag to change (Shift = fine), wheel for " + (eqband::isCut (now) ? "slope, double-click switches it"
-                                       : juce::String ("Q, double-click to reset, Shift-") + st::platform::kCmdKey + "-click to invert the gain") + ", right-click for options");
+    const juce::String cmd (st::platform::kCmdKey), alt (st::platform::kAltKey);
+    setTooltip (now < 0 ? juce::String() : now == 100 ? juce::String ("Hold to hear only this band's range")
+                : module == Module::saturation ? "Low Cut: below this the voice stays clean. Drag it or use the wheel (Shift = fine), double-click types it, " + cmd + "-click resets it, right-click for more"
+                : eqband::name (now) + ": drag to change (Shift = fine), "
+                  + (eqband::isCut (now) ? "wheel for the slope, double-click types the frequency, " + cmd + "-click resets it, "
+                                         : "wheel for Q, with " + cmd + " the gain, double-click types a value, " + cmd + "-click resets the gain, Shift-" + cmd + "-click inverts it, ")
+                  + alt + "-click switches the band on or off, right-click for more");
     refresh();
 }
 
-void SpectrumDisplay::mouseExit (const juce::MouseEvent&) { if (dragged < 0) { hover = -1; refresh(); } }
-
 void SpectrumDisplay::mouseDown (const juce::MouseEvent& e)
 {
+    st::WheelTurn::endAny();
+    if (e.getNumberOfClicks() < 3) st::ValueEntry::closeAny();       // what was typed comes before this gesture
     if (module == Module::saturation)
     {
-        if (hover != 0) return;
+        if (itemAt (e.position) != 0) return;
+        if (e.mods.isPopupMenu()) { st::showParameterMenu (*this, proc.param (ids::satLowCut), [this] { resetCut(); }); return; }
+        if (e.mods.isCommandDown() || e.mods.isAltDown()) { resetCut(); return; }
         dragged = 0;
         freqEdit = std::make_unique<juce::ParameterAttachment> (proc.param (ids::satLowCut), [] (float) {}, &proc.undoManager);
         freqEdit->beginGesture();
@@ -1521,13 +1620,17 @@ void SpectrumDisplay::mouseDown (const juce::MouseEvent& e)
     selectBand (b);
     if (e.mods.isPopupMenu()) { showBandMenu (b); return; }
     if (e.mods.isShiftDown() && e.mods.isCommandDown()) { invertGain (b); return; }
-    if (e.mods.isAltDown())
+    if (e.mods.isCommandDown())
     {
-        setParams (proc, "EQ " + eqband::name (b), { { ids::eq (b, "on"), isOn (proc, ids::eq (b, "on")) ? 0.0f : 1.0f } });
+        // back to nothing; a cut, which has no gain, goes back to its place
+        auto& p = proc.param (ids::eq (b, eqband::isCut (b) ? "freq" : "gain"));
+        setValue (proc, p, eqband::isCut (b) ? p.getDefaultValue() : p.convertTo0to1 (0.0f));
         return;
     }
     dragged = b;
     moved = false;
+    pendingToggle = e.mods.isAltDown();
+    along = Along::both;
     from = handle (b, proc.readSettings());
     fromGain = raw (proc, ids::eq (b, "gain"));
     trail.begin (e);
@@ -1536,12 +1639,14 @@ void SpectrumDisplay::mouseDown (const juce::MouseEvent& e)
 void SpectrumDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragged < 0) return;
-    const auto p = from + trail.move (e);
+    auto p = from + trail.move (e);
     if (module == Module::saturation) { freqEdit->setValueAsPartOfGesture ((float) hzAt (p.x)); return; }
+    const int far = e.getDistanceFromDragStart();
     if (! moved)
     {
-        if (e.getDistanceFromDragStart() < 2) return;
+        if (far < (pendingToggle ? 4 : 2)) return;
         moved = true;
+        pendingToggle = false;
         freqEdit = std::make_unique<juce::ParameterAttachment> (proc.param (ids::eq (dragged, "freq")), [] (float) {}, &proc.undoManager);
         freqEdit->beginGesture();
         if (! eqband::isCut (dragged))
@@ -1557,6 +1662,11 @@ void SpectrumDisplay::mouseDrag (const juce::MouseEvent& e)
             on.endChangeGesture();
         }
     }
+    // Alt: along one axis only, the one you started on
+    if (! e.mods.isAltDown()) along = Along::both;
+    else if (along == Along::both && far > 3) along = std::abs (e.getDistanceFromDragStartX()) >= std::abs (e.getDistanceFromDragStartY()) ? Along::x : Along::y;
+    if (along == Along::x) p.y = from.y;
+    if (along == Along::y) p.x = from.x;
     freqEdit->setValueAsPartOfGesture (juce::jlimit (20.0f, 20000.0f, (float) hzAt (p.x)));
     if (gainEdit != nullptr)
     {
@@ -1571,6 +1681,7 @@ void SpectrumDisplay::mouseUp (const juce::MouseEvent& e)
     stopListening();
     letGo();
     if (dragged >= 0 && module == Module::eq && moved) proc.undoManager.setCurrentTransactionName ("EQ " + eqband::name (dragged));
+    if (std::exchange (pendingToggle, false)) setParams (proc, "EQ " + eqband::name (dragged), { { ids::eq (dragged, "on"), isOn (proc, ids::eq (dragged, "on")) ? 0.0f : 1.0f } });
     dragged = -1;
     mouseMove (e);
     refresh();
@@ -1584,24 +1695,51 @@ void SpectrumDisplay::letGo()
 
 void SpectrumDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (module == Module::saturation)
-    {
-        if (hover == 0) setParams (proc, "Saturation Low Cut", { { ids::satLowCut, 20.0f } });
-        return;
-    }
-    if (module != Module::eq || e.mods.isAnyModifierKeyDown()) return;       // two quick clicks that switch or invert
-    const int b = bandAt (e.position);
-    if (b < 0) return;
-    if (eqband::isCut (b)) setParams (proc, "EQ " + eqband::name (b), { { ids::eq (b, "on"), isOn (proc, ids::eq (b, "on")) ? 0.0f : 1.0f } });
-    else setParams (proc, "EQ " + eqband::name (b) + " Gain  0 dB", { { ids::eq (b, "gain"), 0.0f } });
+    if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;       // two quick clicks that switch, reset or invert
+    const int item = itemAt (e.position);
+    if (module == Module::eq && item >= 0 && item < eqband::count) typeBand (item);
+    if (module != Module::saturation || item != 0) return;
+    auto& p = proc.param (ids::satLowCut);
+    typeValue (entry, *this, cutTagArea (proc.readSettings()).toNearestInt(), p, [this, &p] (float v) { setValue (proc, p, v); });
 }
+
+void SpectrumDisplay::typeBand (int b, int field)
+{
+    static constexpr const char* suffixes[] = { "freq", "gain", "q" };
+    selectBand (b);
+    if (eqband::isCut (b)) field = 0;
+    auto& p = proc.param (ids::eq (b, suffixes[field]));
+    const auto at = handle (b, proc.readSettings());
+    const auto area = juce::Rectangle<int> (92, 22).withCentre ({ juce::jlimit (54, getWidth() - 54, juce::roundToInt (at.x)), juce::roundToInt (at.y < 58.0f ? at.y + 52.0f : at.y - 34.0f) });
+    typeValue (entry, *this, area, p, [this, &p] (float v) { setValue (proc, p, v); }, field == 2 ? "Q " : "").addKeyListener (this);
+    entryBand = b;
+    entryField = field;
+}
+
+/** Tab in the field of a point. */
+bool SpectrumDisplay::keyPressed (const juce::KeyPress& key, juce::Component*)
+{
+    if (! key.isKeyCode (juce::KeyPress::tabKey)) return false;
+    // (a message later: the field can't go while it handles a key; what was typed moves the point first)
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SpectrumDisplay> (this)]
+    {
+        if (safe == nullptr || ! safe->entry.isOpen()) return;
+        st::ValueEntry::closeAny();
+        safe->typeBand (safe->entryBand, (safe->entryField + 1) % 3);
+    });
+    return true;
+}
+
+void SpectrumDisplay::resetCut() { auto& p = proc.param (ids::satLowCut); setValue (proc, p, p.getDefaultValue()); }
 
 void SpectrumDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const int b = module == Module::eq && dragged < 0 ? bandAt (e.position) : -1;
-    if (b < 0 || w.isInertial) return;
-    selectBand (b);
-    wheelTurn.turn (proc.param (ids::eq (b, eqband::isCut (b) ? "slope" : "q")), &proc.undoManager, e, w);
+    if (! wheelTurn.goesOn (e) || wheelItem < 0) wheelItem = itemAt (e.position);
+    if (wheelItem < 0 || wheelItem == 100 || dragged >= 0) { juce::Component::mouseWheelMove (e, w); return; }
+    if (w.isInertial) return;
+    if (module == Module::eq) selectBand (wheelItem);
+    // over a point: Q, with Cmd the gain; of a cut the slope
+    wheelTurn.turn (proc.param (module == Module::saturation ? ids::satLowCut : ids::eq (wheelItem, eqband::isCut (wheelItem) ? "slope" : e.mods.isCommandDown() ? "gain" : "q")), &proc.undoManager, e, w);
 }
 
 void SpectrumDisplay::invertGain (int b)
@@ -1628,6 +1766,7 @@ void SpectrumDisplay::showBandMenu (int b)
     if (b >= 0)
     {
         m.addSeparator();
+        m.addItem (4, "Enter value...");
         if (! eqband::isCut (b)) m.addItem (3, "Invert gain");
         m.addItem (2, "Reset band");
         m.addSeparator();
@@ -1644,6 +1783,7 @@ void SpectrumDisplay::showBandMenu (int b)
         auto def = [&p] (const juce::String& pid) { auto& prm = p.param (pid); return prm.convertFrom0to1 (prm.getDefaultValue()); };
         if (id == 1) setParams (p, name, { { ids::eq (b, "on"), on ? 0.0f : 1.0f } });
         else if (id == 3) safe->invertGain (b);
+        else if (id == 4) safe->typeBand (b);
         else if (id >= 10) setParams (p, name + " Slope", { { ids::eq (b, "slope"), (float) (id - 10) } });
         else setParams (p, name + " reset", { { ids::eq (b, "on"), def (ids::eq (b, "on")) }, { ids::eq (b, "freq"), def (ids::eq (b, "freq")) },
                                               { ids::eq (b, "gain"), 0.0f }, { ids::eq (b, "q"), def (ids::eq (b, "q")) } });
