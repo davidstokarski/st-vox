@@ -513,11 +513,16 @@ void DynamicsDisplay::mouseDrag (const juce::MouseEvent& e)
 void DynamicsDisplay::mouseUp (const juce::MouseEvent&)
 {
     if (dragParam == nullptr) return;
-    if (dragged == 12) proc.param (ids::essHigh).endChangeGesture();
-    dragParam->endChangeGesture();
-    dragParam = nullptr;
+    letGo();
     dragged = -1;
     refresh();
+}
+
+void DynamicsDisplay::letGo()
+{
+    if (dragParam == nullptr) return;
+    if (dragged == 12) proc.param (ids::essHigh).endChangeGesture();
+    std::exchange (dragParam, nullptr)->endChangeGesture();
 }
 
 void DynamicsDisplay::mouseDoubleClick (const juce::MouseEvent& e)
@@ -828,7 +833,11 @@ SpectrumDisplay::SpectrumDisplay (StVoxProcessor& p, Module m)
     gainRange.snap (module == Module::eq ? getRange() : 15.0f);
 }
 
-SpectrumDisplay::~SpectrumDisplay() { stopListening(); }
+SpectrumDisplay::~SpectrumDisplay()
+{
+    stopListening();
+    letGo();
+}
 
 float SpectrumDisplay::getRange() const { return (float) (double) proc.uiState.getProperty (kEqRange, 12.0); }
 void SpectrumDisplay::setRange (float db) { proc.uiState.setProperty (kEqRange, db, nullptr); gainRange.setTarget (db); }
@@ -1520,6 +1529,7 @@ void SpectrumDisplay::mouseDown (const juce::MouseEvent& e)
     dragged = b;
     moved = false;
     from = handle (b, proc.readSettings());
+    fromGain = raw (proc, ids::eq (b, "gain"));
     trail.begin (e);
 }
 
@@ -1550,22 +1560,26 @@ void SpectrumDisplay::mouseDrag (const juce::MouseEvent& e)
     freqEdit->setValueAsPartOfGesture (juce::jlimit (20.0f, 20000.0f, (float) hzAt (p.x)));
     if (gainEdit != nullptr)
     {
-        const float scale = juce::jmax (0.05f, raw (proc, ids::eqScale) * 0.01f);
-        gainEdit->setValueAsPartOfGesture (juce::jlimit (-24.0f, 24.0f, juce::jlimit (-gainRange.current, gainRange.current, gainAt (p.y)) / scale));
+        // from where the gain is: beyond the range of the display its point stands at the edge
+        const float scale = juce::jmax (0.05f, raw (proc, ids::eqScale) * 0.01f), was = fromGain * scale, most = juce::jmax (gainRange.current, std::abs (was));
+        gainEdit->setValueAsPartOfGesture (juce::jlimit (-24.0f, 24.0f, juce::jlimit (-most, most, was + gainAt (p.y) - gainAt (from.y)) / scale));
     }
 }
 
 void SpectrumDisplay::mouseUp (const juce::MouseEvent& e)
 {
     stopListening();
-    if (freqEdit != nullptr) freqEdit->endGesture();
-    if (gainEdit != nullptr) gainEdit->endGesture();
+    letGo();
     if (dragged >= 0 && module == Module::eq && moved) proc.undoManager.setCurrentTransactionName ("EQ " + eqband::name (dragged));
-    freqEdit.reset();
-    gainEdit.reset();
     dragged = -1;
     mouseMove (e);
     refresh();
+}
+
+void SpectrumDisplay::letGo()
+{
+    for (auto* edit : { &freqEdit, &gainEdit })
+        if (const auto a = std::move (*edit)) a->endGesture();
 }
 
 void SpectrumDisplay::mouseDoubleClick (const juce::MouseEvent& e)

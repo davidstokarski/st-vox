@@ -96,6 +96,7 @@ class DynamicsDisplay : public Display, public juce::SettableTooltipClient
 {
 public:
     DynamicsDisplay (StVoxProcessor&, style::Module);
+    ~DynamicsDisplay() override { letGo(); }
     void tick (double dt) override;
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
@@ -115,6 +116,7 @@ private:
     st::PointerTrail trail;
     float from = 0.0f, low = 0.0f, high = 0.0f;       // the line (on the screen) and the band (Hz) when the drag began
     juce::RangedAudioParameter* dragParam = nullptr;
+    void letGo();
 
     struct Point { float in, out, gain; };
     std::vector<Point> points, slopes;
@@ -181,6 +183,7 @@ private:
     bool moved = false, listening = false;
     st::Animated gainRange;
     juce::Point<float> from;                   // the handle when the drag began
+    float fromGain = 0.0f;                     // ...and the gain
     st::PointerTrail trail;
     st::WheelTurn wheelTurn;
     std::unique_ptr<juce::ParameterAttachment> freqEdit, gainEdit;
@@ -232,6 +235,7 @@ private:
     void showBandMenu (int band);
     void invertGain (int band);
     void stopListening();
+    void letGo();
 };
 
 } // namespace stvox

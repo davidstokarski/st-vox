@@ -19,7 +19,7 @@ public:
     void setLabel (const juce::String& l) { label = l; repaint(); }
     bool isDragging() const noexcept { return drag.isActive(); }
     /** A value is being typed over this control. */
-    bool isTyping() const noexcept { return entry != nullptr; }
+    bool isTyping() const noexcept { return valueEntry.isOpen(); }
 
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
@@ -46,7 +46,6 @@ private:
     std::unique_ptr<juce::ParameterAttachment> partner;
     bool mirrored = false;
     st::ValueDrag drag;
-    std::unique_ptr<juce::TextEditor> entry;
     void begin();
     void set (float normalised);
     void end();

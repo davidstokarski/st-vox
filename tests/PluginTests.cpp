@@ -1773,6 +1773,17 @@ static void testGestures()
                 prm.setValueNotifyingHost (def > 0.5f ? 0.23f : 0.77f);
                 st::testing::click (c, at, juce::ModifierKeys::altModifier);
                 check (std::abs (prm.getValue() - def) < 1.0e-4f, prm.getName (64) + ": Alt-click resets");
+                for (const char* typed : { "", "same" })
+                {
+                    prm.setValueNotifyingHost (prm.convertTo0to1 (prm.convertFrom0to1 (0.3337f)));
+                    const float exact = prm.getValue();
+                    st::testing::doubleClick (c, at);
+                    auto* field = st::testing::openField (c);
+                    if (field == nullptr) continue;
+                    if (*typed == 0) field->setText ({}, false);
+                    if (field->onReturnKey) field->onReturnKey();
+                    check (std::abs (prm.getValue() - exact) < 1.0e-6f, prm.getName (64) + (*typed == 0 ? ": an emptied" : ": an untouched") + " field changes nothing, from " + prm.getText (exact, 32) + " to " + prm.getCurrentValueAsText());
+                }
                 prm.setValueNotifyingHost (before);
             });
             settle (0.02);
@@ -1837,6 +1848,22 @@ static void testFeel()
     p.undoManager.clearUndoHistory();
     for (int i = 0; i < 5; ++i) wheel (*gain, at, 0.0f, 0.25f);
     check (steps (p) == 1 && near (raw (p, ids::eqOutput), 1.0f, 0.01f), "one turn of the wheel is one undo step");
+
+    // what was typed counts as soon as something else is turned, as a step before it
+    FillSlider* another = nullptr;
+    everyChild<FillSlider> (*w.ed, [&] (FillSlider& f) { if (&f != gain && f.getParameter().getParameterID() == ids::eqScale) another = &f; });
+    if (another != nullptr)
+    {
+        setParam (p, ids::eqOutput, 0.0f);
+        p.apvts.copyState();
+        p.undoManager.clearUndoHistory();
+        st::testing::doubleClick (*gain, at);
+        if (auto* field = st::testing::openField (*gain)) field->setText ("3", false);
+        wheel (*another, another->bar().getCentre(), 0.0f, 0.25f);
+        check (near (raw (p, ids::eqOutput), 3.0f, 0.001f) && ! gain->isTyping() && steps (p) == 2, "a typed value counts when the wheel turns another field: " + juce::String (raw (p, ids::eqOutput)) + ", " + juce::String (steps (p)) + " steps");
+        p.undoManager.undo(); p.undoManager.undo();
+    }
+    else check (false, "the EQ has a scale field");
 
     // the points of the EQ
     SpectrumDisplay* eq = nullptr;
@@ -1957,6 +1984,14 @@ static void testFeel()
     stage.play (1.0);
     if (auto* s = findChild<HarmonyStage> (*stage.ed)) distance (*s, hit (*s, "The lead vocal"), { 0.0f, -40.0f }, ids::mainLevel, "the lead on the stage");
 
+    // a point beyond the display's range is drawn at its edge: moving it sideways leaves its gain alone
+    setParam (p, bellHz, hz); setParam (p, bell, 20.0f);
+    w.play (0.2);
+    drag (*eq, pointOf (eqband::bell2), { 50.0f, 0.0f });
+    check (near (raw (p, bell), 20.0f, 0.1f), "a point beyond the edge, moved sideways, keeps its gain: " + juce::String (raw (p, bell)));
+    drag (*eq, pointOf (eqband::bell2), { 0.0f, 40.0f });
+    check (raw (p, bell) < 19.0f && raw (p, bell) > 10.0f, "and comes down from there: " + juce::String (raw (p, bell)));
+
     // linked voices follow each other on the wheel, too
     setParam (*stage.p, ids::pairLink (0), 1.0f);
     stage.play (0.1);
@@ -1971,6 +2006,98 @@ static void testFeel()
     for (int i = 0; i < 3; ++i) wheel (*pan, pan->bar().getCentre(), 0.0f, 0.25f);
     check (! near (raw (*stage.p, one), panBefore, 0.5f) && near (raw (*stage.p, one), -raw (*stage.p, other), 0.01f) && steps (*stage.p) == 1,
            "the wheel moves both voices of a pair, as one undo step: " + juce::String (raw (*stage.p, one)) + ", " + juce::String (raw (*stage.p, other)));
+}
+
+/** The window closes while the mouse button is down: the host hears the end of every gesture. */
+static void testGone()
+{
+    std::cout << "Editor: closed in the middle of a drag\n";
+    struct Open : juce::AudioProcessorListener
+    {
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+        void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int) override { ++now; }
+        void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int) override { --now; }
+        int now = 0;
+    };
+    // the part whose tooltip starts like this; a field if it is null
+    auto hold = [] (int section, int module, const char* tip, juce::Point<float> by, const char* what)
+    {
+        Window w (section, module);
+        settle();
+        setParam (*w.p, ids::pairLink (0), 1.0f);
+        setParam (*w.p, ids::eq (eqband::bell2, "on"), 1.0f);
+        w.play (0.5);
+        Open open;
+        w.p->addListener (&open);
+        juce::Component* part = nullptr;
+        juce::Point<float> at;
+        if (tip == nullptr)
+            everyChild<FillSlider> (*w.ed, [&] (FillSlider& f) { if (const auto id = f.getParameter().getParameterID(); part == nullptr && (section == 1 ? id == ids::voice (0, "pan") || id == ids::voice (1, "pan") : id == ids::eqOutput)) { part = &f; at = f.bar().getCentre(); } });
+        else
+            everyChild<juce::Component> (*w.ed, [&] (juce::Component& c)
+            {
+                auto* t = dynamic_cast<juce::TooltipClient*> (&c);
+                if (part != nullptr || t == nullptr || ! c.isVisible() || (dynamic_cast<DynamicsDisplay*> (&c) == nullptr && dynamic_cast<SpectrumDisplay*> (&c) == nullptr && dynamic_cast<HarmonyStage*> (&c) == nullptr)) return;
+                for (float y = 10.0f; y < (float) c.getHeight(); y += 3.0f)
+                    for (float x = 4.0f; x < (float) c.getWidth(); x += 4.0f)
+                    {
+                        c.mouseMove (st::testing::mouseEvent (c, { x, y }));
+                        if (t->getTooltip().startsWith (tip)) { part = &c; at = { x, y }; return; }
+                    }
+            });
+        check (part != nullptr, juce::String (what) + " is found");
+        if (part == nullptr) return;
+        const auto down = st::testing::mouseEvent (*part, at);
+        part->mouseDown (down);
+        for (float k : { 0.5f, 1.0f }) part->mouseDrag (down.withNewPosition (at + by * k));
+        const int held = open.now;
+        w.owned.reset();
+        check (held > 0 && open.now == 0, juce::String (what) + ": the host hears the end, " + juce::String (open.now) + " of " + juce::String (held) + " gestures stay open");
+        w.p->removeListener (&open);
+    };
+    hold (0, (int) style::Module::eq, nullptr, { 40.0f, 0.0f }, "a field");
+    hold (1, 0, nullptr, { 40.0f, 0.0f }, "the pan of a linked voice");
+    hold (0, (int) style::Module::eq, (eqband::name (eqband::bell2) + ":").toRawUTF8(), { 20.0f, 20.0f }, "a point of the EQ");
+    hold (0, (int) style::Module::saturation, "Low Cut:", { 40.0f, 0.0f }, "the low cut of the saturation");
+    hold (0, (int) style::Module::gate, "Open:", { 0.0f, -20.0f }, "a line of the gate");
+    hold (0, (int) style::Module::deEsser, "Drag to move", { 20.0f, 0.0f }, "the band of the de-esser");
+    hold (1, 0, "Voice", { 20.0f, 20.0f }, "a voice on the stage");
+
+    // the link goes, and comes back, while one of the two is being dragged
+    Window w (1);
+    settle();
+    FillSlider* pan = nullptr;
+    everyChild<FillSlider> (*w.ed, [&] (FillSlider& f) { if (const auto id = f.getParameter().getParameterID(); id == ids::voice (0, "pan") || id == ids::voice (1, "pan")) pan = &f; });
+    if (pan == nullptr) { check (false, "a harmony has a pan field"); return; }
+    std::map<int, int> open;
+    struct Each : juce::AudioProcessorListener
+    {
+        explicit Each (std::map<int, int>& m) : open (m) {}
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+        void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int i) override { ok = ++open[i] == 1 && ok; }
+        void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int i) override { ok = --open[i] == 0 && ok; }
+        std::map<int, int>& open;
+        bool ok = true;
+    } each (open);
+    for (bool linked : { true, false })
+    {
+        setParam (*w.p, ids::pairLink (0), linked ? 1.0f : 0.0f);
+        w.play (0.1);
+        w.p->addListener (&each);
+        const auto at = st::testing::mouseEvent (*pan, pan->bar().getCentre());
+        pan->mouseDown (at);
+        w.p->param (ids::pairLink (0)).setValueNotifyingHost (linked ? 0.0f : 1.0f);
+        w.play (0.1);
+        pan->mouseDrag (at.withNewPosition (at.position.translated (30.0f, 0.0f)));
+        pan->mouseUp (at.withNewPosition (at.position.translated (30.0f, 0.0f)));
+        w.p->removeListener (&each);
+        for (auto& [index, count] : open) check (count == 0, "the link changes during a drag: " + w.p->getParameters()[index]->getName (64) + " " + juce::String (count));
+        check (each.ok, "the link changes during a drag: every gesture begins and ends once");
+        each.ok = true;
+        open.clear();
+    }
 }
 
 /** What one frame of the whole window costs at 2x while audio runs (the worst case: a host repaints only what changed). */
@@ -2409,6 +2536,7 @@ int main (int argc, char** argv)
     if (wanted ("window")) testWindow (check);
     if (wanted ("ui")) testUi();
     if (wanted ("feel")) testFeel();
+    if (wanted ("gone")) testGone();
     if (wanted ("editor")) testEditor();
     if (wanted ("cpu")) testCpu();
     if (wanted ("state-compat")) failures += runStateCompat ({});

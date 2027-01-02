@@ -12,6 +12,7 @@ class HarmonyStage : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit HarmonyStage (StVoxProcessor&);
+    ~HarmonyStage() override { letGo(); }
     void tick (double dt);
 
     /** The voice the card below shows. */
@@ -41,6 +42,7 @@ private:
     st::PointerTrail trail;
     struct Edit { std::unique_ptr<juce::ParameterAttachment> pan, level; };
     std::array<Edit, 2> edits;                                   // the voice and its linked partner
+    void letGo();
     bool placed = false;
     double time = 0.0;
 

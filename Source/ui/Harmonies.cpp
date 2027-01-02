@@ -503,7 +503,7 @@ void HarmonyStage::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
-void HarmonyStage::mouseUp (const juce::MouseEvent& e)
+void HarmonyStage::letGo()
 {
     for (auto& ed : edits)
     {
@@ -511,6 +511,11 @@ void HarmonyStage::mouseUp (const juce::MouseEvent& e)
         if (ed.level != nullptr) ed.level->endGesture();
         ed = {};
     }
+}
+
+void HarmonyStage::mouseUp (const juce::MouseEvent& e)
+{
+    letGo();
     if (dragged >= 0 && moved) proc.undoManager.setCurrentTransactionName (dragged == lead ? juce::String ("Main Vocal Level") : "Harmony " + voiceName (dragged) + "  moved");
     dragged = -1;
     mouseMove (e);

@@ -19,15 +19,21 @@ DragControl::DragControl (StVoxProcessor& p, const juce::String& id, const juce:
     setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
 }
 
-DragControl::~DragControl() = default;
+DragControl::~DragControl()
+{
+    if (drag.isActive()) end();                    // the window can close in the middle of a drag
+}
 
 void DragControl::setPartner (juce::RangedAudioParameter* other, bool mirror)
 {
     if (other == partnerParam && mirror == mirrored) return;
     partnerParam = other;
     mirrored = mirror;
+    if (partner != nullptr && drag.isActive()) partner->endGesture();
     partner.reset();
-    if (other != nullptr) partner = std::make_unique<juce::ParameterAttachment> (*other, [] (float) {}, undo);
+    if (other == nullptr) return;
+    partner = std::make_unique<juce::ParameterAttachment> (*other, [] (float) {}, undo);
+    if (drag.isActive()) partner->beginGesture();
 }
 
 juce::String DragControl::valueText() const
@@ -98,32 +104,15 @@ void DragControl::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
 
 void DragControl::showEntry()
 {
-    entry = std::make_unique<juce::TextEditor>();
-    auto& ed = *entry;
-    addAndMakeVisible (ed);
-    ed.setBounds (entryArea());
-    ed.setJustification (entryJustification());
-    ed.setFont (st::fonts::semibold (12.5f));
-    ed.setIndents (6, 0);
-    ed.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
-    ed.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
-    ed.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
-    ed.setText (param.getText (normValue, 32), false);
-    ed.setSelectAllWhenFocused (true);
-    auto finish = [this] (bool apply)
+    auto& ed = valueEntry.open (*this, entryArea(), param.getText (normValue, 32), [this] (const juce::String& typed)
     {
-        if (entry == nullptr) return;
-        if (apply) { begin(); set (param.getValueForText (entry->getText())); end(); }
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DragControl> (this)]
-        {
-            if (safe != nullptr) { safe->entry.reset(); safe->repaint(); }
-        });
-    };
-    ed.onReturnKey = [finish] { finish (true); };
-    ed.onEscapeKey = [finish] { finish (false); };
-    ed.onFocusLost = [finish] { finish (true); };
-    ed.grabKeyboardFocus();
-    ed.selectAll();
+        if (const auto v = st::params::readValue (param, typed)) { begin(); set (*v); end(); }
+    });
+    ed.setJustification (entryJustification());
+    ed.applyFontToAllText (st::fonts::semibold (12.5f));
+    ed.setIndents (6, 0);
+    for (int id : { juce::TextEditor::backgroundColourId, juce::TextEditor::outlineColourId, juce::TextEditor::focusedOutlineColourId }) ed.setColour (id, juce::Colours::transparentBlack);
+    repaint();
 }
 
 //==============================================================================

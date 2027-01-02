@@ -69,7 +69,7 @@ Plugin-specific notes:
   live pictures), `Harmonies`, `Effects`, `Controls` (the few control types), `Presets` (browser over the header's preset name), `Strip` (multi-view).
   `PeakTap::read()` empties the tap, so each has exactly one reader.
 - Verify: `StVoxPluginTests [names]` (transparency, tune, tracking, octaves, harmonies, singer, key, gate, shape, deesser, eq, compressor,
-  order, stereo, saturation, effects, doubler, limiter, stress, session, presets, browser, ui, feel, editor, cpu), `--snapshot <dir> [filters]` (look at the PNGs; `--snapshot docs docs_`
+  order, stereo, saturation, effects, doubler, limiter, stress, session, presets, browser, ui, feel, gone, editor, cpu), `--snapshot <dir> [filters]` (look at the PNGs; `--snapshot docs docs_`
   renews the pictures in `docs/`, then scale them to 1600 px), `auval -v aufx Stvx StAu`, `auval -v aumf Stvx StAu`.
   `--render in.wav out.wav [id=value ...]` renders a file latency-compensated, `--voice out.wav` writes the synthetic singer.
 - `--bench [scenarios] [--all]` puts numbers on Tune (pitch, pulses missed, colour of a transposition, time on another note than the
