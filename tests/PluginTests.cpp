@@ -1958,24 +1958,24 @@ static void testFeel()
         check (false, juce::String ("nothing says ") + tip);
         return juce::Point<float>();
     };
-    for (auto [module, tip, id, by] : { std::tuple { style::Module::gate, "Open:", ids::gateOpen, juce::Point<float> (0.0f, -50.0f) },
-                                        std::tuple { style::Module::deEsser, "Edge of", ids::essHigh, juce::Point<float> (50.0f, 0.0f) } })
+    struct Line { style::Module module; const char* tip; juce::String id; juce::Point<float> by; };
+    for (const auto& line : { Line { style::Module::gate, "Open:", ids::gateOpen, { 0.0f, -50.0f } }, Line { style::Module::deEsser, "Edge of", ids::essHigh, { 50.0f, 0.0f } } })
     {
-        Window page (0, (int) module);
+        Window page (0, (int) line.module);
         settle();
         setParam (*page.p, ids::essLink, 0.0f);
         page.play (0.1);
         everyChild<DynamicsDisplay> (*page.ed, [&] (DynamicsDisplay& d)
         {
             if (! d.isVisible()) return;
-            auto from = hit (d, tip);
-            if (id == ids::essHigh)                     // the right one of the two edges
+            auto from = hit (d, line.tip);
+            if (line.id == ids::essHigh)                  // the right one of the two edges
                 for (float x = (float) d.getWidth(); x > 0.0f; x -= 2.0f)
                 {
                     d.mouseMove (st::testing::mouseEvent (d, { x, from.y }));
-                    if (d.getTooltip().startsWith (tip)) { from.x = x; break; }
+                    if (d.getTooltip().startsWith (line.tip)) { from.x = x; break; }
                 }
-            distance (d, from, by, id, tip);
+            distance (d, from, line.by, line.id, line.tip);
         });
     }
     Window stage (1);
