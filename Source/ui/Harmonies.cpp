@@ -142,6 +142,13 @@ juce::Point<float> HarmonyStage::leadPosition() const
     return { r.getCentreX(), r.getBottom() - proc.param (ids::mainLevel).getValue() * r.getHeight() };
 }
 
+juce::Rectangle<float> HarmonyStage::tagBeside (juce::Point<float> c, bool isLead, float w) const
+{
+    // above the head, or below it where the voicings and the controls beside them stand
+    const float by = isLead ? 41.0f : 33.0f;
+    return juce::Rectangle<float> (w, 21.0f).withCentre ({ juce::jlimit (w * 0.5f + 8.0f, (float) getWidth() - w * 0.5f - 8.0f, c.x), c.y < by + 52.0f ? c.y + by : c.y - by });
+}
+
 int HarmonyStage::itemAt (juce::Point<float> p) const
 {
     int best = -1;
@@ -235,8 +242,7 @@ void HarmonyStage::tick (double dt)
     {
         const auto text = hintText (item);
         const auto c = item == lead ? main.look.at : voices[(size_t) item].look.at;
-        const float w = hint.widthOf (text, st::fonts::semibold (12.0f)) + 22.0f;
-        show (hint, text, juce::Rectangle<float> (w, 21.0f).withCentre ({ juce::jlimit (w * 0.5f + 8.0f, (float) getWidth() - w * 0.5f - 8.0f, c.x), c.y - (item == lead ? 41.0f : 33.0f) }), dt);
+        show (hint, text, tagBeside (c, item == lead, hint.widthOf (text, st::fonts::semibold (12.0f)) + 22.0f), dt);
     }
     else show (hint, {}, {}, dt);
     const auto note = messageText();
@@ -482,6 +488,7 @@ void HarmonyStage::mouseDrag (const juce::MouseEvent& e)
     {
         if (e.getDistanceFromDragStart() < 2) return;
         moved = true;
+        entry = {};                                              // left open by the third press of a triple click: the drag counts
         if (dragged == lead) edits[0].level = attach (ids::mainLevel);
         else
             for (int i = 0; i < (linked (dragged) ? 2 : 1); ++i)
@@ -527,7 +534,7 @@ void HarmonyStage::mouseDoubleClick (const juce::MouseEvent& e)
     if (item < 0 || e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
     if (item != lead) { resetItem (item); return; }              // it moves in two directions: nothing to type
     auto& p = proc.param (ids::mainLevel);
-    typeValue (entry, *this, juce::Rectangle<float> (76.0f, 21.0f).withCentre (leadPosition().translated (0.0f, -41.0f)).toNearestInt(), p, [this, &p] (float v) { setValue (proc, p, v); });
+    typeValue (entry, *this, tagBeside (leadPosition(), true, 76.0f).toNearestInt(), p, [this, &p] (float v) { setValue (proc, p, v); });
 }
 
 void HarmonyStage::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)

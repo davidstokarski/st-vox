@@ -433,7 +433,10 @@ int DynamicsDisplay::hitTestItem (juce::Point<float> p) const
 {
     const auto all = lines();
     for (int i = 0; i < (int) all.size(); ++i) if (pill (i).expanded (4.0f).contains (p)) return i;
-    for (int i = 0; i < (int) all.size(); ++i) if (std::abs (p.y - yOf (all[(size_t) i].db)) < 5.0f && p.y < floor) return i;
+    int line = -1;
+    float nearest = 5.0f;
+    for (int i = 0; i < (int) all.size() && p.y < floor; ++i) if (const float d = std::abs (p.y - yOf (all[(size_t) i].db)); d < nearest) { nearest = d; line = i; }
+    if (line >= 0) return line;
     if (module == Module::deEsser && ribbon().expanded (6.0f, 8.0f).contains (p))
     {
         const float lo = ribbonX (raw (proc, ids::essLow)), hi = ribbonX (raw (proc, ids::essHigh));
@@ -547,6 +550,7 @@ void DynamicsDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragParam == nullptr) return;
     const auto way = trail.move (e);
+    entry = {};                                                      // left open by the third press of a triple click: the drag counts
     if (dragged < 10) { setLine (dbAt (from + way.y)); refresh(); return; }
 
     const auto to = bandAfter (dragged, fromBand, std::pow (20.0f, way.x / ribbon().getWidth()));
@@ -1640,13 +1644,14 @@ void SpectrumDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragged < 0) return;
     auto p = from + trail.move (e);
-    if (module == Module::saturation) { freqEdit->setValueAsPartOfGesture ((float) hzAt (p.x)); return; }
+    if (module == Module::saturation) { entry = {}; freqEdit->setValueAsPartOfGesture ((float) hzAt (p.x)); return; }
     const int far = e.getDistanceFromDragStart();
     if (! moved)
     {
         if (far < (pendingToggle ? 4 : 2)) return;
         moved = true;
         pendingToggle = false;
+        entry = {};                                                  // (as in DynamicsDisplay)
         freqEdit = std::make_unique<juce::ParameterAttachment> (proc.param (ids::eq (dragged, "freq")), [] (float) {}, &proc.undoManager);
         freqEdit->beginGesture();
         if (! eqband::isCut (dragged))

@@ -261,6 +261,7 @@ struct SnapshotApp : juce::JUCEApplicationBase
                                Typed { "41_typing_eq", "Bell 2", Section::correction, Module::eq }, Typed { "42_typing_comp", "Threshold", Section::correction, Module::compressor },
                                Typed { "43_typing_sat", "Low Cut", Section::correction, Module::saturation }, Typed { "44_typing_lead", "The lead", Section::harmonies, Module::tune } })
             add ({ chain, t.name, 1.0f, t.section, t.module, {}, 60, false, [tip = juce::String (t.tip)] (StVoxEditor& e) { typeHandle (e.getContent(), tip); } });
+        add ({ [=, &p] { chain(); setParam (p, ids::mainLevel, 6.0f); }, "45_typing_loud_lead", 0.75f, Section::harmonies, Module::tune, {}, 60, false, [] (StVoxEditor& e) { typeHandle (e.getContent(), "The lead"); } });
         // the pictures in docs/: --snapshot docs docs_
         add ({ [=, &p] { preset ("Polished Pop"); p.startShapeAnalysis(); }, "docs_screenshot", 1.0f, Section::correction, Module::tune });
         add ({ [=] { preset ("Full Triad"); }, "docs_harmonies", 1.0f, Section::harmonies });

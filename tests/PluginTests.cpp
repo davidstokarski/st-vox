@@ -2044,11 +2044,11 @@ static void testHandles()
     std::cout << "Editor: the handles of the displays answer like a knob\n";
     constexpr int shift = juce::ModifierKeys::shiftModifier, command = juce::ModifierKeys::commandModifier, alt = juce::ModifierKeys::altModifier, right = juce::ModifierKeys::rightButtonModifier;
     auto near = [] (float a, float b, float by) { return std::abs (a - b) <= by; };
-    auto drag = [] (juce::Component& c, juce::Point<float> at, juce::Point<float> by, int mods = 0)
+    auto drag = [] (juce::Component& c, juce::Point<float> at, juce::Point<float> by, int mods = 0, int clicks = 1)
     {
-        c.mouseDown (st::testing::mouseEvent (c, at, 1, mods));
-        for (int i = 1; i <= 20; ++i) c.mouseDrag (st::testing::mouseEvent (c, at, 1, mods).withNewPosition (at + by * ((float) i / 20.0f)));
-        c.mouseUp (st::testing::mouseEvent (c, at, 1, mods).withNewPosition (at + by));
+        c.mouseDown (st::testing::mouseEvent (c, at, clicks, mods));
+        for (int i = 1; i <= 20; ++i) c.mouseDrag (st::testing::mouseEvent (c, at, clicks, mods).withNewPosition (at + by * ((float) i / 20.0f)));
+        c.mouseUp (st::testing::mouseEvent (c, at, clicks, mods).withNewPosition (at + by));
     };
     auto wheel = [] (juce::Component& c, juce::Point<float> at, float y, int mods = 0) { c.mouseWheelMove (st::testing::mouseEvent (c, at, 1, mods), { 0.0f, y, false, false, false }); };
     auto enter = [] (juce::Component& c, const char* text)
@@ -2084,6 +2084,10 @@ static void testHandles()
         st::testing::doubleClick (*c, at);
         check (enter (*c, h.text) && near (prm.getValue(), prm.convertTo0to1 (prm.convertFrom0to1 (prm.getValueForText (h.text))), 1.0e-4f) && ! near (prm.getValue(), from, 0.005f) && steps (p) == 1,
                name + ": the typed value counts, as one step: " + prm.getCurrentValueAsText() + ", " + juce::String (steps (p)));
+        ready();
+        st::testing::doubleClick (*c, at);
+        drag (*c, at, { 30.0f, 30.0f }, 0, 3);
+        check (st::testing::openField (*c) == nullptr && ! near (prm.getValue(), from, 0.005f) && steps (p) == 1, name + ": the third press of a triple click drags, and the field goes");
         for (int mods : { command, alt })
         {
             ready();
@@ -2152,6 +2156,19 @@ static void testHandles()
         const auto [c, at] = findHandle (*w.ed, "Close:");
         if (c != nullptr) for (int i = 0; i < 30; ++i) wheel (*c, at, 0.25f);
         check (near (raw (*w.p, ids::gateClose), -40.0f, 0.01f), "the gate never closes above its opening: " + juce::String (raw (*w.p, ids::gateClose)));
+        if (c == nullptr) return;
+        // close together, each can still be taken where it is drawn: half way down the lower one begins
+        setParam (*w.p, ids::gateClose, -41.0f);
+        w.play (0.7);
+        int first = 0, second = 0;
+        for (float y = 20.0f; y < (float) c->getHeight(); y += 0.25f)
+        {
+            c->mouseMove (st::testing::mouseEvent (*c, { 800.0f, y }));
+            const auto tip = dynamic_cast<juce::TooltipClient&> (*c).getTooltip();
+            first += tip.startsWith ("Open:") ? 1 : 0;
+            second += tip.startsWith ("Close:") ? 1 : 0;
+        }
+        check (first > 20 && std::abs (first - second) < 4, "two lines close together share the room between them: " + juce::String (first) + ", " + juce::String (second));
     }
 
     // the points of the EQ
@@ -2190,6 +2207,10 @@ static void testHandles()
         enter (*eq, nullptr);
 
         at = ready (bell);
+        st::testing::doubleClick (*eq, at);
+        drag (*eq, at, { 40.0f, -20.0f }, 0, 3);
+        check (st::testing::openField (*eq) == nullptr && value (bell, "freq") > 1300.0f && steps (p) == 1, "the third press on a point drags it, and the field goes");
+        at = ready (bell);
         st::testing::click (*eq, at, command);
         check (near (value (bell, "gain"), 0.0f, 0.001f) && near (value (bell, "freq"), 1234.5f, 0.6f) && steps (p) == 1, "Cmd-click resets the gain of a point");
         at = ready (bell);
@@ -2217,6 +2238,20 @@ static void testHandles()
         at = ready (bell);
         drag (*eq, at, { 30.0f, 30.0f }, right);
         check (near (value (bell, "freq"), 1234.5f, 0.6f) && near (value (bell, "gain"), 4.0f, 0.001f), "the right button moves no point");
+        w.owned.reset();
+    }
+
+    // the field of the lead at its loudest: the voicings stand above the head
+    {
+        Window w (1);
+        settle();
+        setParam (*w.p, ids::mainLevel, 6.0f);
+        w.play (1.0);
+        const auto [c, at] = findHandle (*w.ed, "The lead vocal");
+        if (c != nullptr) st::testing::doubleClick (*c, at);
+        auto* field = c != nullptr ? st::testing::openField (*c) : nullptr;
+        auto* seen = field != nullptr ? w.ed->getContent().getComponentAt (w.ed->getContent().getLocalArea (field, field->getLocalBounds()).getCentre()) : nullptr;
+        check (seen != nullptr && (seen == field || field->isParentOf (seen)), "nothing lies over the field of the lead at +6 dB");
         w.owned.reset();
     }
 

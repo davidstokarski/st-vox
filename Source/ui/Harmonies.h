@@ -104,6 +104,8 @@ private:
     juce::Point<float> positionOf (int voice) const;
     juce::Point<float> leadPosition() const;
     int itemAt (juce::Point<float>) const;
+    /** Where the text about a head, or the field for its level, stands. */
+    juce::Rectangle<float> tagBeside (juce::Point<float> head, bool isLead, float width) const;
     bool linked (int voice) const { return isOn (proc, ids::pairLink (voice / 2)); }
     void switchVoice (int voice, bool on);
     void showMenu (int item);
