@@ -19,6 +19,7 @@
 #include <st_shell/testing/st_test_app.h>
 #include <map>
 #include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_window.h>
 #include <st_shell/testing/st_load.h>
 #include <typeinfo>
 #if ! JUCE_WINDOWS
@@ -2008,6 +2009,67 @@ static void testFeel()
            "the wheel moves both voices of a pair, as one undo step: " + juce::String (raw (*stage.p, one)) + ", " + juce::String (raw (*stage.p, other)));
 }
 
+/** The wheel as the system sends it, through the window and with the mouse at rest: every notch reaches what the first one turned. */
+static void testWheel()
+{
+    std::cout << "Editor: the wheel over a mouse at rest\n";
+    for (int section = 0; section < 3; ++section)
+        for (int module = 0; module < (section == 0 ? (int) style::Module::count : 1); ++module)
+        {
+            Window w (section, module);
+            st::testing::Window screen (w.ed->getWidth(), w.ed->getHeight());
+            screen.addAndMakeVisible (*w.ed);
+            auto& p = *w.p;
+            auto frame = [&] { st::pumpMessages (0.001); w.ed->stepFrame (1.0 / 60.0); };
+            for (int i = 0; i < 60; ++i) frame();
+            const auto where = "page " + juce::String (section) + "." + juce::String (module);
+            int n = 0;
+            for (int mods : { 0, (int) juce::ModifierKeys::shiftModifier }) n = st::testing::checkWheel (p, *w.ed, frame, [&] (bool ok, const juce::String& what) { check (ok, where + ", " + what); }, mods);
+            check (n > 3, where + ": " + juce::String (n) + " controls take the wheel");
+
+            if (section != 0 || module != (int) style::Module::eq) { screen.removeChildComponent (w.ed); continue; }
+            // the points of the EQ: the gain and the frequency stay, and so does the point
+            SpectrumDisplay* eq = nullptr;
+            everyChild<SpectrumDisplay> (*w.ed, [&] (SpectrumDisplay& d) { if (d.isVisible()) eq = &d; });
+            for (int b = 0; b < eqband::count; ++b) setParam (p, ids::eq (b, "on"), 1.0f);
+            for (int i = 0; i < 60; ++i) frame();
+            auto pointOf = [&] (int band)
+            {
+                juce::Point<float> sum;
+                int found = 0;
+                for (float y = 20.0f; y < (float) eq->getHeight(); y += 2.0f)
+                    for (float x = 2.0f; x < (float) eq->getWidth(); x += 2.0f)
+                    {
+                        eq->mouseMove (st::testing::mouseEvent (*eq, { x, y }));
+                        if (eq->getTooltip().startsWith (eqband::name (band) + ":")) { sum += { x, y }; ++found; }
+                    }
+                return found > 0 ? sum / (float) found : juce::Point<float>();
+            };
+            auto turnedBy = [] (int b) { return ids::eq (b, eqband::isCut (b) ? "slope" : "q"); };
+            for (int mods : { 0, (int) juce::ModifierKeys::shiftModifier, (int) juce::ModifierKeys::commandModifier, (int) juce::ModifierKeys::altModifier })
+                for (int b = 0; b < eqband::count; ++b)
+                {
+                    for (int i = 0; i < eqband::count; ++i) { auto& prm = p.param (turnedBy (i)); prm.setValueNotifyingHost (eqband::isCut (i) ? 0.0f : 0.2f); }
+                    juce::Thread::sleep (st::WheelTurn::pauseMs + 20);
+                    for (int i = 0; i < 30; ++i) frame();
+                    std::vector<float> before;
+                    for (auto* prm : p.getParameters()) before.push_back (prm->getValue());
+                    st::testing::turnWheel (*eq, pointOf (b), 60, frame, mods);
+                    auto& turned = p.param (turnedBy (b));
+                    const float to = eqband::isCut (b) ? 1.0f : 0.2f + 60.0f * st::feel::wheelStep * (mods == juce::ModifierKeys::shiftModifier ? st::feel::wheelFine : 1.0f);
+                    int others = 0;
+                    for (auto* prm : p.getParameters()) others += prm != &turned && ! juce::approximatelyEqual (prm->getValue(), before[(size_t) prm->getParameterIndex()]) ? 1 : 0;
+                    check (std::abs (turned.getValue() - to) < 0.004f && others == 0, "60 notches over the point of " + eqband::name (b) + ": " + juce::String (turned.getValue()) + " of " + juce::String (to) + ", and " + juce::String (others) + " others");
+                    const int next = (b + 1) % eqband::count;
+                    const float was = p.param (turnedBy (next)).getValue();
+                    const auto over = pointOf (next);
+                    for (int i = 0; i < 4; ++i) st::testing::turnWheel (*eq, over, 1, frame, mods);
+                    check (p.param (turnedBy (next)).getValue() > was && std::abs (turned.getValue() - to) < 0.004f, "over another point, at once: that one (" + eqband::name (next) + ")");
+                }
+            screen.removeChildComponent (w.ed);
+        }
+}
+
 /** The window closes while the mouse button is down: the host hears the end of every gesture. */
 static void testGone()
 {
@@ -2536,6 +2598,7 @@ int main (int argc, char** argv)
     if (wanted ("window")) testWindow (check);
     if (wanted ("ui")) testUi();
     if (wanted ("feel")) testFeel();
+    if (wanted ("wheel")) testWheel();
     if (wanted ("gone")) testGone();
     if (wanted ("editor")) testEditor();
     if (wanted ("cpu")) testCpu();
