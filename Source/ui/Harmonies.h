@@ -37,7 +37,8 @@ private:
     static constexpr int lead = 100;
     int hover = -1, dragged = -1, selected = 0;
     bool moved = false;
-    juce::Point<float> grab;
+    juce::Point<float> from;                                     // the head when the drag began
+    st::PointerTrail trail;
     struct Edit { std::unique_ptr<juce::ParameterAttachment> pan, level; };
     std::array<Edit, 2> edits;                                   // the voice and its linked partner
     bool placed = false;

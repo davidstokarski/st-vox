@@ -464,12 +464,14 @@ void HarmonyStage::mouseDown (const juce::MouseEvent& e)
     if (item != lead && ! isOn (proc, ids::voice (item, "on"))) { switchVoice (item, true); return; }
     dragged = item;
     moved = false;
-    grab = (item == lead ? leadPosition() : positionOf (item)) - e.position;
+    from = item == lead ? leadPosition() : positionOf (item);
+    trail.begin (e);
 }
 
 void HarmonyStage::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragged < 0) return;
+    const auto p = from + trail.move (e);
     auto attach = [this] (const juce::String& id)
     {
         auto a = std::make_unique<juce::ParameterAttachment> (proc.param (id), [] (float) {}, &proc.undoManager);
@@ -489,11 +491,10 @@ void HarmonyStage::mouseDrag (const juce::MouseEvent& e)
             }
     }
     const auto r = field();
-    const auto p = e.position + grab;
     const float level = juce::jlimit (0.0f, 1.0f, (r.getBottom() - p.y) / r.getHeight());
     if (dragged == lead) { edits[0].level->setValueAsPartOfGesture (proc.param (ids::mainLevel).convertFrom0to1 (level)); return; }
     float pan = juce::jlimit (-100.0f, 100.0f, (p.x - r.getCentreX()) / (r.getWidth() * 0.5f) * 100.0f);
-    if (std::abs (pan) < 2.5f) pan = 0.0f;
+    if (std::abs (pan) < 2.5f && ! e.mods.isShiftDown()) pan = 0.0f;
     for (int i = 0; i < 2; ++i)
     {
         auto& ed = edits[(size_t) i];

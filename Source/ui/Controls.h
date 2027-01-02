@@ -17,7 +17,7 @@ public:
     std::function<juce::String (float plain)> text;
     void setColour (juce::Colour c) { colour = c; repaint(); }
     void setLabel (const juce::String& l) { label = l; repaint(); }
-    bool isDragging() const noexcept { return dragging; }
+    bool isDragging() const noexcept { return drag.isActive(); }
     /** A value is being typed over this control. */
     bool isTyping() const noexcept { return entry != nullptr; }
 
@@ -32,9 +32,9 @@ public:
 protected:
     juce::String label;
     juce::Colour colour;               // of the fill and the line under it
-    bool dragging = false, bipolar = false;
-    /** Pixels for the whole range, along x and y (0 = that axis does nothing). */
-    virtual juce::Point<float> travel() const = 0;
+    bool bipolar = false;
+    /** Pixels for the whole range, sideways and up alike. */
+    virtual float travel() const { return st::feel::pixelsFor (param); }
     virtual juce::Rectangle<int> entryArea() const = 0;
     virtual juce::Justification entryJustification() const { return juce::Justification::centredLeft; }
     juce::String valueText() const;
@@ -45,8 +45,7 @@ private:
     juce::RangedAudioParameter* partnerParam = nullptr;
     std::unique_ptr<juce::ParameterAttachment> partner;
     bool mirrored = false;
-    float position = 0.0f;
-    juce::Point<float> last;
+    st::ValueDrag drag;
     std::unique_ptr<juce::TextEditor> entry;
     void begin();
     void set (float normalised);
@@ -85,7 +84,6 @@ private:
     juce::Image picture;
     void draw (juce::Graphics&);
 
-    juce::Point<float> travel() const override { return { juce::jmax (60.0f, bar().getWidth()), 170.0f }; }
     juce::Rectangle<int> entryArea() const override { return bar().toNearestInt().reduced (2, 2); }
 };
 
@@ -98,7 +96,6 @@ public:
     void paint (juce::Graphics&) override;
 
 private:
-    juce::Point<float> travel() const override { return { 170.0f, 170.0f }; }
     juce::Rectangle<int> entryArea() const override { return getLocalBounds().removeFromRight (64); }
     juce::Justification entryJustification() const override { return juce::Justification::centredRight; }
 };
@@ -111,7 +108,6 @@ public:
     void paint (juce::Graphics&) override;
 
 private:
-    juce::Point<float> travel() const override { return { 170.0f, 170.0f }; }
     juce::Rectangle<int> entryArea() const override { return getLocalBounds().removeFromRight (58).reduced (4, 3); }
     juce::Justification entryJustification() const override { return juce::Justification::centredRight; }
 };
@@ -217,7 +213,6 @@ public:
 
 private:
     juce::String label;
-    float wheel = 0.0f;
     int index() const { return juce::roundToInt (param.convertFrom0to1 (normValue)); }
 };
 

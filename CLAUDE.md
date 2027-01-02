@@ -22,6 +22,8 @@ Plugin-specific notes:
   switches, choices with the three shortening lines (`style::paintUnderline`), one label style in sentence case
   (`style::paintLabel`), one card grid (`ModuleDetail`, also used by the harmonies). Rarely needed controls sit behind More,
   locks and copy buttons appear on hover. Everything is drawn by us. No third-party names, presets, icons or artwork.
+- Every drag and the wheel go through the shell's `Gestures.h`: `DragControl` has a `st::ValueDrag`, handles in the displays and on the stage
+  stay under the pointer with a `st::PointerTrail` (Shift = fine). No speeds of our own.
 - A frame of the whole window stays under 10 ms at 2x (the "editor" test measures it; `--paint-profile` shows where the time
   goes, component by component). Soft shadows and gradients are what costs: `style::paintCard` draws a card's glass once per
   size into the image cache, do the same for other static gradients. On Windows, pictures live on the graphics card: test
@@ -67,7 +69,7 @@ Plugin-specific notes:
   live pictures), `Harmonies`, `Effects`, `Controls` (the few control types), `Presets` (browser over the header's preset name), `Strip` (multi-view).
   `PeakTap::read()` empties the tap, so each has exactly one reader.
 - Verify: `StVoxPluginTests [names]` (transparency, tune, tracking, octaves, harmonies, singer, key, gate, shape, deesser, eq, compressor,
-  order, stereo, saturation, effects, doubler, limiter, stress, session, presets, browser, ui, editor, cpu), `--snapshot <dir> [filters]` (look at the PNGs; `--snapshot docs docs_`
+  order, stereo, saturation, effects, doubler, limiter, stress, session, presets, browser, ui, feel, editor, cpu), `--snapshot <dir> [filters]` (look at the PNGs; `--snapshot docs docs_`
   renews the pictures in `docs/`, then scale them to 1600 px), `auval -v aufx Stvx StAu`, `auval -v aumf Stvx StAu`.
   `--render in.wav out.wav [id=value ...]` renders a file latency-compensated, `--voice out.wav` writes the synthetic singer.
 - `--bench [scenarios] [--all]` puts numbers on Tune (pitch, pulses missed, colour of a transposition, time on another note than the

@@ -112,7 +112,8 @@ private:
     st::SmoothScroll scroll;
     float reduction = 0.0f;
     int hover = -1, dragged = -1;
-    float grabOffset = 0.0f;
+    st::PointerTrail trail;
+    float from = 0.0f, low = 0.0f, high = 0.0f;       // the line (on the screen) and the band (Hz) when the drag began
     juce::RangedAudioParameter* dragParam = nullptr;
 
     struct Point { float in, out, gain; };
@@ -179,7 +180,9 @@ private:
     int selected = eqband::bell2, hover = -1, dragged = -1;
     bool moved = false, listening = false;
     st::Animated gainRange;
-    juce::Point<float> grab;
+    juce::Point<float> from;                   // the handle when the drag began
+    st::PointerTrail trail;
+    st::WheelTurn wheelTurn;
     std::unique_ptr<juce::ParameterAttachment> freqEdit, gainEdit;
     float sweep = 0.0f;
     std::array<float, Shape::kDynBands> dyn {};
@@ -227,6 +230,7 @@ private:
     /** Saturation: the box with the transfer curve. */
     juce::Rectangle<float> box() const { const float size = juce::jmin (270.0f, (float) getHeight() - 52.0f); return juce::Rectangle<float> (size, size).withPosition ((float) getWidth() - size - 18.0f, 32.0f); }
     void showBandMenu (int band);
+    void invertGain (int band);
     void stopListening();
 };
 

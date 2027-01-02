@@ -1395,7 +1395,7 @@ static void testUi()
             {
                 const int before = gestures.changes;
                 juce::ignoreUnused (drag);
-                const juce::Point<float> by (25.0f, 0.0f);
+                const juce::Point<float> by (70.0f, 0.0f);         // a list of three needs 60 for its next entry
                 act (c, middle, by);
                 act (c, middle, by * -2.0f);
                 check (gestures.changes > before, "a slider on " + c.getParentComponent()->getLocalBounds().toString() + " does not move");
@@ -1781,6 +1781,196 @@ static void testGestures()
     check (spread, "Spread of the harmonies is among the values");
     check (values > 40, "only " + juce::String (values) + " values found");
     std::cout << "  " << tried << " knobs and number boxes, " << values << " values in the sections: typing and resetting work\n";
+}
+
+/** The family's speeds (st::feel) on the controls and displays of our own, and the click that inverts a gain. */
+static void testFeel()
+{
+    std::cout << "Editor: speeds of drags and the wheel, inverting a gain\n";
+    constexpr int shift = juce::ModifierKeys::shiftModifier, command = juce::ModifierKeys::commandModifier;
+    auto near = [] (float a, float b, float by) { return std::abs (a - b) <= by; };
+    auto wheel = [] (juce::Component& c, juce::Point<float> at, float x, float y, int mods = 0, bool inertial = false)
+    {
+        c.mouseWheelMove (st::testing::mouseEvent (c, at, 1, mods), { x, y, false, inertial, inertial });
+    };
+    // one pixel at a time, with Shift from pixel `fineFrom` on
+    auto drag = [] (juce::Component& c, juce::Point<float> at, juce::Point<float> by, int fineFrom = 10000, int mods = 0)
+    {
+        const int n = juce::roundToInt (juce::jmax (std::abs (by.x), std::abs (by.y)));
+        c.mouseMove (st::testing::mouseEvent (c, at));
+        c.mouseDown (st::testing::mouseEvent (c, at, 1, mods));
+        for (int i = 1; i <= n; ++i) c.mouseDrag (st::testing::mouseEvent (c, at, 1, mods | (i > fineFrom ? shift : 0)).withNewPosition (at + by * ((float) i / (float) n)));
+        c.mouseUp (st::testing::mouseEvent (c, at, 1, mods).withNewPosition (at + by));
+    };
+    auto steps = [] (StVoxProcessor& p) { p.apvts.copyState(); return p.undoManager.getUndoDescriptions().size(); };
+
+    // fields
+    Window w (0, (int) style::Module::eq);
+    settle();
+    auto& p = *w.p;
+    FillSlider* gain = nullptr;
+    everyChild<FillSlider> (*w.ed, [&] (FillSlider& f) { if (f.getParameter().getParameterID() == ids::eqOutput) gain = &f; });
+    check (gain != nullptr, "the EQ has an output field");
+    if (gain == nullptr) return;
+    auto& output = gain->getParameter();
+    const auto at = gain->bar().getCentre();
+    const float perPixel = (output.getNormalisableRange().end - output.getNormalisableRange().start) / st::feel::pixelsFor (output);
+    auto moved = [&] (juce::Point<float> by, int fineFrom = 10000)
+    {
+        setParam (p, ids::eqOutput, 0.0f);
+        drag (*gain, at, by, fineFrom);
+        return output.convertFrom0to1 (output.getValue());
+    };
+    check (perPixel <= 0.101f, "a field moves " + juce::String (perPixel, 3) + " dB per pixel");
+    check (near (moved ({ 20.0f, 0.0f }), 20.0f * perPixel, 0.02f) && near (moved ({ 0.0f, -20.0f }), 20.0f * perPixel, 0.02f), "a field: right and up are the same way");
+    check (near (moved ({ 50.0f, 0.0f }, 0), 10.0f * perPixel, 0.02f) && near (moved ({ 50.0f, 0.0f }, 25), 30.0f * perPixel, 0.02f), "a field: Shift is a fifth, also from the middle of a drag");
+    auto turned = [&] (float x, float y, int mods, bool inertial = false)
+    {
+        setParam (p, ids::eqOutput, 0.0f);
+        wheel (*gain, at, x, y, mods, inertial);
+        return output.convertFrom0to1 (output.getValue());
+    };
+    check (near (turned (0.0f, 0.25f, 0), 0.2f, 0.001f) && near (turned (0.0f, 0.25f, shift), 0.05f, 0.001f) && near (turned (0.25f, 0.0f, shift), 0.05f, 0.001f), "a notch is 0.2 dB, with Shift a quarter, also when a Mac turns it sideways");
+    check (near (turned (0.25f, 0.0f, 0), 0.0f, 0.001f) && near (turned (0.0f, 0.3f, 0, true), 0.0f, 0.001f), "a swipe to the side and a trackpad that runs on change nothing");
+    setParam (p, ids::eqOutput, 0.0f);
+    p.apvts.copyState();
+    p.undoManager.clearUndoHistory();
+    for (int i = 0; i < 5; ++i) wheel (*gain, at, 0.0f, 0.25f);
+    check (steps (p) == 1 && near (raw (p, ids::eqOutput), 1.0f, 0.01f), "one turn of the wheel is one undo step");
+
+    // the points of the EQ
+    SpectrumDisplay* eq = nullptr;
+    everyChild<SpectrumDisplay> (*w.ed, [&] (SpectrumDisplay& d) { if (d.isVisible()) eq = &d; });
+    check (eq != nullptr, "the EQ has a display");
+    if (eq == nullptr) return;
+    const auto bell = ids::eq (eqband::bell2, "gain"), bellHz = ids::eq (eqband::bell2, "freq"), bellQ = ids::eq (eqband::bell2, "q");
+    auto pointOf = [&] (int band)
+    {
+        juce::Point<float> sum;
+        int n = 0;
+        for (float y = 20.0f; y < (float) eq->getHeight(); y += 2.0f)
+            for (float x = 2.0f; x < (float) eq->getWidth(); x += 2.0f)
+            {
+                eq->mouseMove (st::testing::mouseEvent (*eq, { x, y }));
+                if (eq->getTooltip().startsWith (eqband::name (band) + ":")) { sum += { x, y }; ++n; }
+            }
+        return n > 0 ? sum / (float) n : juce::Point<float>();
+    };
+    for (int b = 0; b < eqband::count; ++b) setParam (p, ids::eq (b, "on"), 1.0f);
+    setParam (p, bell, 4.0f);
+    w.play (0.2);
+    auto dot = pointOf (eqband::bell2);
+    check (! dot.isOrigin() && eq->getTooltip().isEmpty(), "the point of a bell is found");
+    const float hz = raw (p, bellHz);
+    drag (*eq, dot, { 50.0f, 0.0f });
+    const float octaves = std::log2 (raw (p, bellHz) / hz);
+    setParam (p, bellHz, hz); setParam (p, bell, 4.0f);
+    drag (*eq, dot, { 50.0f, 0.0f }, 0);
+    const float fine = std::log2 (raw (p, bellHz) / hz);
+    setParam (p, bellHz, hz); setParam (p, bell, 4.0f);
+    drag (*eq, dot, { 50.0f, 0.0f }, 25);
+    const float half = std::log2 (raw (p, bellHz) / hz);
+    check (octaves > 0.3f && near (fine, octaves * 0.2f, 0.01f) && near (half, octaves * 0.6f, 0.01f),
+           "a point of the EQ: Shift is a fifth (" + juce::String (octaves, 3) + ", " + juce::String (fine, 3) + ", " + juce::String (half, 3) + " octaves)");
+    setParam (p, bellHz, hz); setParam (p, bell, 4.0f);
+    const float q = p.param (bellQ).getValue();
+    wheel (*eq, dot, 0.0f, 0.25f);
+    check (near (p.param (bellQ).getValue() - q, st::feel::wheelStep, 0.001f), "the wheel over a point: Q by " + juce::String (p.param (bellQ).getValue() - q, 4));
+
+    // Shift + Cmd inverts
+    p.apvts.copyState();
+    p.undoManager.clearUndoHistory();
+    st::testing::click (*eq, dot, shift | command);
+    check (near (raw (p, bell), -4.0f, 0.001f) && steps (p) == 1 && near (raw (p, bellHz), hz, 0.5f), "Shift-Cmd-click inverts the gain in one step: " + juce::String (raw (p, bell)));
+    p.undoManager.undo();
+    check (near (raw (p, bell), 4.0f, 0.001f), "and one undo brings it back");
+    w.play (0.1);
+    eq->mouseDoubleClick (st::testing::mouseEvent (*eq, dot, 2, shift | command));
+    check (near (raw (p, bell), 4.0f, 0.001f), "two quick ones are no double-click, which would reset it");
+    st::testing::click (*eq, dot, command);
+    check (near (raw (p, bell), 4.0f, 0.001f), "Cmd alone inverts nothing");
+    const auto cut = pointOf (eqband::lowCut);
+    const auto slope = ids::eq (eqband::lowCut, "slope");
+    setParam (p, slope, 0.0f);
+    w.play (0.1);
+    for (int i = 0; i < 2; ++i) wheel (*eq, cut, 0.0f, 0.25f);
+    wheel (*eq, cut, 0.0f, 0.3f, 0, true);
+    check (choice (p, slope) == 2, "over a cut a notch is the next slope: " + juce::String (choice (p, slope)));
+    p.apvts.copyState();
+    p.undoManager.clearUndoHistory();
+    st::testing::click (*eq, cut, shift | command);
+    check (steps (p) == 0, "a cut has no gain to invert");
+
+    // the lines of the gate, the band of the de-esser, a voice on the stage
+    auto distance = [&] (juce::Component& c, juce::Point<float> from, juce::Point<float> by, const juce::String& id, const char* what)
+    {
+        auto& proc = dynamic_cast<StVoxProcessor&> (*c.findParentComponentOfClass<juce::AudioProcessorEditor>()->getAudioProcessor());
+        auto& prm = proc.param (id);
+        const auto& range = prm.getNormalisableRange();
+        const bool log = id == ids::essHigh;
+        const float before = prm.getValue();
+        auto way = [&] (int fineFrom)
+        {
+            const float a = range.convertFrom0to1 (prm.getValue());
+            drag (c, from, by, fineFrom);
+            const float b = range.convertFrom0to1 (prm.getValue());
+            prm.setValueNotifyingHost (before);
+            return log ? std::log2 (b / a) : b - a;
+        };
+        const float all = way (10000), little = way (0);
+        check (std::abs (all) > 1.0e-4f && near (little / all, 0.2f, 0.02f), juce::String (what) + ": Shift is a fifth (" + juce::String (all, 3) + ", " + juce::String (little, 3) + ")");
+    };
+    auto hit = [&] (juce::Component& c, const char* tip)
+    {
+        auto* t = dynamic_cast<juce::TooltipClient*> (&c);
+        for (float y = 10.0f; y < (float) c.getHeight(); y += 2.0f)
+            for (float x = 4.0f; x < (float) c.getWidth(); x += 4.0f)
+            {
+                c.mouseMove (st::testing::mouseEvent (c, { x, y }));
+                if (t->getTooltip().startsWith (tip)) return juce::Point<float> (x, y);
+            }
+        check (false, juce::String ("nothing says ") + tip);
+        return juce::Point<float>();
+    };
+    for (auto [module, tip, id, by] : { std::tuple { style::Module::gate, "Open:", ids::gateOpen, juce::Point<float> (0.0f, -50.0f) },
+                                        std::tuple { style::Module::deEsser, "Drag: edge", ids::essHigh, juce::Point<float> (50.0f, 0.0f) } })
+    {
+        Window page (0, (int) module);
+        settle();
+        setParam (*page.p, ids::essLink, 0.0f);
+        page.play (0.1);
+        everyChild<DynamicsDisplay> (*page.ed, [&] (DynamicsDisplay& d)
+        {
+            if (! d.isVisible()) return;
+            auto from = hit (d, tip);
+            if (id == ids::essHigh)                     // the right one of the two edges
+                for (float x = (float) d.getWidth(); x > 0.0f; x -= 2.0f)
+                {
+                    d.mouseMove (st::testing::mouseEvent (d, { x, from.y }));
+                    if (d.getTooltip().startsWith (tip)) { from.x = x; break; }
+                }
+            distance (d, from, by, id, tip);
+        });
+    }
+    Window stage (1);
+    settle();
+    stage.play (1.0);
+    if (auto* s = findChild<HarmonyStage> (*stage.ed)) distance (*s, hit (*s, "The lead vocal"), { 0.0f, -40.0f }, ids::mainLevel, "the lead on the stage");
+
+    // linked voices follow each other on the wheel, too
+    setParam (*stage.p, ids::pairLink (0), 1.0f);
+    stage.play (0.1);
+    FillSlider* pan = nullptr;
+    const auto one = ids::voice (0, "pan"), other = ids::voice (1, "pan");
+    everyChild<DragControl> (*stage.ed, [&] (DragControl& c) { if (c.getParameter().getParameterID() == one || c.getParameter().getParameterID() == other) pan = dynamic_cast<FillSlider*> (&c); });
+    check (pan != nullptr, "a harmony has a pan field");
+    if (pan == nullptr) return;
+    stage.p->apvts.copyState();
+    stage.p->undoManager.clearUndoHistory();
+    const float panBefore = raw (*stage.p, one);
+    for (int i = 0; i < 3; ++i) wheel (*pan, pan->bar().getCentre(), 0.0f, 0.25f);
+    check (! near (raw (*stage.p, one), panBefore, 0.5f) && near (raw (*stage.p, one), -raw (*stage.p, other), 0.01f) && steps (*stage.p) == 1,
+           "the wheel moves both voices of a pair, as one undo step: " + juce::String (raw (*stage.p, one)) + ", " + juce::String (raw (*stage.p, other)));
 }
 
 /** What one frame of the whole window costs at 2x while audio runs (the worst case: a host repaints only what changed). */
@@ -2218,6 +2408,7 @@ int main (int argc, char** argv)
     if (wanted ("raster")) testRaster (check);
     if (wanted ("window")) testWindow (check);
     if (wanted ("ui")) testUi();
+    if (wanted ("feel")) testFeel();
     if (wanted ("editor")) testEditor();
     if (wanted ("cpu")) testCpu();
     if (wanted ("state-compat")) failures += runStateCompat ({});

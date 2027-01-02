@@ -483,25 +483,30 @@ void DynamicsDisplay::mouseDown (const juce::MouseEvent& e)
     proc.undoManager.beginNewTransaction (dragged == 12 ? juce::String ("De-Esser Band") : dragParam->getName (48));
     dragParam->beginChangeGesture();
     if (dragged == 12) proc.param (ids::essHigh).beginChangeGesture();
-    grabOffset = dragged < 10 ? yOf (lines()[(size_t) dragged].db) - e.position.y : e.position.x;
+    trail.begin (e);
+    if (dragged < 10) from = yOf (lines()[(size_t) dragged].db);
+    low = raw (proc, ids::essLow);
+    high = raw (proc, ids::essHigh);
 }
 
 void DynamicsDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragParam == nullptr) return;
-    if (dragged < 10) { setLine (dragged, dbAt (e.position.y + grabOffset)); refresh(); return; }
+    const auto way = trail.move (e);
+    if (dragged < 10) { setLine (dragged, dbAt (from + way.y)); refresh(); return; }
 
-    const float ratio = std::pow (20.0f, (e.position.x - grabOffset) / ribbon().getWidth());
-    grabOffset = e.position.x;
-    auto move = [&] (const juce::String& id)
+    const float ratio = std::pow (20.0f, way.x / ribbon().getWidth());
+    auto set = [&] (const juce::String& id, float hz) { auto& p = proc.param (id); p.setValueNotifyingHost (p.convertTo0to1 (p.getNormalisableRange().getRange().clipValue (hz))); };
+    if (dragged == 10) set (ids::essLow, juce::jmin (high * 0.8f, low * ratio));
+    else if (dragged == 11) set (ids::essHigh, juce::jmax (low * 1.25f, high * ratio));
+    else
     {
-        auto& p = proc.param (id);
-        p.setValueNotifyingHost (p.convertTo0to1 (p.convertFrom0to1 (p.getValue()) * ratio));
-    };
-    const float lo = raw (proc, ids::essLow), hi = raw (proc, ids::essHigh);
-    if (dragged == 10) { if (lo * ratio < hi * 0.8f) move (ids::essLow); }
-    else if (dragged == 11) { if (hi * ratio > lo * 1.25f) move (ids::essHigh); }
-    else if (lo * ratio >= 1000.0f && hi * ratio <= 20000.0f) { move (ids::essLow); move (ids::essHigh); }
+        // the band keeps its width at the ends of both
+        const auto lows = proc.param (ids::essLow).getNormalisableRange(), highs = proc.param (ids::essHigh).getNormalisableRange();
+        const float both = juce::jlimit (juce::jmax (lows.start / low, highs.start / high), juce::jmin (lows.end / low, highs.end / high), ratio);
+        set (ids::essLow, low * both);
+        set (ids::essHigh, high * both);
+    }
     refresh();
 }
 
@@ -1475,7 +1480,8 @@ void SpectrumDisplay::mouseMove (const juce::MouseEvent& e)
     setMouseCursor (now < 0 ? juce::MouseCursor::NormalCursor : module == Module::saturation ? juce::MouseCursor::LeftRightResizeCursor
                     : now == 100 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::DraggingHandCursor);
     setTooltip (now < 0 ? juce::String() : now == 100 ? "Hold to hear only this band's range" : module == Module::saturation ? "Low Cut: below this the voice stays clean"
-                : eqband::name (now) + ": drag to change, wheel for " + (eqband::isCut (now) ? "slope" : "Q") + ", double-click to reset, right-click for options");
+                : eqband::name (now) + ": drag to change (Shift = fine), wheel for " + (eqband::isCut (now) ? "slope, double-click switches it"
+                                       : juce::String ("Q, double-click to reset, Shift-") + st::platform::kCmdKey + "-click to invert the gain") + ", right-click for options");
     refresh();
 }
 
@@ -1489,7 +1495,8 @@ void SpectrumDisplay::mouseDown (const juce::MouseEvent& e)
         dragged = 0;
         freqEdit = std::make_unique<juce::ParameterAttachment> (proc.param (ids::satLowCut), [] (float) {}, &proc.undoManager);
         freqEdit->beginGesture();
-        grab = { xOf (raw (proc, ids::satLowCut)) - e.position.x, 0.0f };
+        from = { xOf (raw (proc, ids::satLowCut)), 0.0f };
+        trail.begin (e);
         return;
     }
     if (module != Module::eq || e.position.y > floor + 20.0f) return;
@@ -1504,6 +1511,7 @@ void SpectrumDisplay::mouseDown (const juce::MouseEvent& e)
     if (b < 0) { if (e.mods.isPopupMenu()) showBandMenu (-1); return; }
     selectBand (b);
     if (e.mods.isPopupMenu()) { showBandMenu (b); return; }
+    if (e.mods.isShiftDown() && e.mods.isCommandDown()) { invertGain (b); return; }
     if (e.mods.isAltDown())
     {
         setParams (proc, "EQ " + eqband::name (b), { { ids::eq (b, "on"), isOn (proc, ids::eq (b, "on")) ? 0.0f : 1.0f } });
@@ -1511,13 +1519,15 @@ void SpectrumDisplay::mouseDown (const juce::MouseEvent& e)
     }
     dragged = b;
     moved = false;
-    grab = handle (b, proc.readSettings()) - e.position;
+    from = handle (b, proc.readSettings());
+    trail.begin (e);
 }
 
 void SpectrumDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragged < 0) return;
-    if (module == Module::saturation) { freqEdit->setValueAsPartOfGesture ((float) hzAt (e.position.x + grab.x)); return; }
+    const auto p = from + trail.move (e);
+    if (module == Module::saturation) { freqEdit->setValueAsPartOfGesture ((float) hzAt (p.x)); return; }
     if (! moved)
     {
         if (e.getDistanceFromDragStart() < 2) return;
@@ -1531,13 +1541,12 @@ void SpectrumDisplay::mouseDrag (const juce::MouseEvent& e)
         }
         if (! isOn (proc, ids::eq (dragged, "on")))      // moving a band that is off switches it on
         {
-            auto& p = proc.param (ids::eq (dragged, "on"));
-            p.beginChangeGesture();
-            p.setValueNotifyingHost (1.0f);
-            p.endChangeGesture();
+            auto& on = proc.param (ids::eq (dragged, "on"));
+            on.beginChangeGesture();
+            on.setValueNotifyingHost (1.0f);
+            on.endChangeGesture();
         }
     }
-    const auto p = e.position + grab;
     freqEdit->setValueAsPartOfGesture (juce::jlimit (20.0f, 20000.0f, (float) hzAt (p.x)));
     if (gainEdit != nullptr)
     {
@@ -1566,7 +1575,7 @@ void SpectrumDisplay::mouseDoubleClick (const juce::MouseEvent& e)
         if (hover == 0) setParams (proc, "Saturation Low Cut", { { ids::satLowCut, 20.0f } });
         return;
     }
-    if (module != Module::eq) return;
+    if (module != Module::eq || e.mods.isAnyModifierKeyDown()) return;       // two quick clicks that switch or invert
     const int b = bandAt (e.position);
     if (b < 0) return;
     if (eqband::isCut (b)) setParams (proc, "EQ " + eqband::name (b), { { ids::eq (b, "on"), isOn (proc, ids::eq (b, "on")) ? 0.0f : 1.0f } });
@@ -1575,20 +1584,16 @@ void SpectrumDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 
 void SpectrumDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (module != Module::eq || juce::exactlyEqual (w.deltaY, 0.0f)) return;
-    const int b = bandAt (e.position);
-    if (b < 0) return;
+    const int b = module == Module::eq && dragged < 0 ? bandAt (e.position) : -1;
+    if (b < 0 || w.isInertial) return;
     selectBand (b);
-    if (eqband::isCut (b))
-    {
-        const int slope = juce::jlimit (0, 3, choice (proc, ids::eq (b, "slope")) + (w.deltaY > 0.0f ? 1 : -1));
-        setParams (proc, "EQ " + eqband::name (b) + " Slope", { { ids::eq (b, "slope"), (float) slope } });
-    }
-    else
-    {
-        auto& p = proc.param (ids::eq (b, "q"));
-        setParams (proc, "EQ " + eqband::name (b) + " Q", { { ids::eq (b, "q"), p.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, p.getValue() + w.deltaY * 0.2f)) } });
-    }
+    wheelTurn.turn (proc.param (ids::eq (b, eqband::isCut (b) ? "slope" : "q")), &proc.undoManager, e, w);
+}
+
+void SpectrumDisplay::invertGain (int b)
+{
+    if (const float gain = raw (proc, ids::eq (b, "gain")); ! eqband::isCut (b) && std::abs (gain) > 0.001f)
+        setParams (proc, "EQ " + eqband::name (b) + " inverted", { { ids::eq (b, "gain"), -gain } });
 }
 
 void SpectrumDisplay::showBandMenu (int b)
@@ -1609,6 +1614,7 @@ void SpectrumDisplay::showBandMenu (int b)
     if (b >= 0)
     {
         m.addSeparator();
+        if (! eqband::isCut (b)) m.addItem (3, "Invert gain");
         m.addItem (2, "Reset band");
         m.addSeparator();
     }
@@ -1623,6 +1629,7 @@ void SpectrumDisplay::showBandMenu (int b)
         const auto name = "EQ " + eqband::name (b);
         auto def = [&p] (const juce::String& pid) { auto& prm = p.param (pid); return prm.convertFrom0to1 (prm.getDefaultValue()); };
         if (id == 1) setParams (p, name, { { ids::eq (b, "on"), on ? 0.0f : 1.0f } });
+        else if (id == 3) safe->invertGain (b);
         else if (id >= 10) setParams (p, name + " Slope", { { ids::eq (b, "slope"), (float) (id - 10) } });
         else setParams (p, name + " reset", { { ids::eq (b, "on"), def (ids::eq (b, "on")) }, { ids::eq (b, "freq"), def (ids::eq (b, "freq")) },
                                               { ids::eq (b, "gain"), 0.0f }, { ids::eq (b, "q"), def (ids::eq (b, "q")) } });

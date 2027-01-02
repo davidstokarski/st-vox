@@ -3,6 +3,12 @@
 namespace stvox
 {
 
+/** A swipe to the side, which scrolls the row of cards. With Shift it is meant for the value: a Mac turns the wheel sideways then. */
+static bool isSwipe (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    return std::abs (w.deltaX) > std::abs (w.deltaY) && ! e.mods.isShiftDown();
+}
+
 //==============================================================================
 DragControl::DragControl (StVoxProcessor& p, const juce::String& id, const juce::String& name, const juce::String& tooltip, juce::Colour c)
     : ParameterControl (p.param (id), &p.undoManager), label (name), colour (c)
@@ -53,37 +59,24 @@ void DragControl::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
     if (e.mods.isAltDown() || e.mods.isCommandDown()) { begin(); set (param.getDefaultValue()); end(); return; }
-    last = e.position;
-    position = normValue;
-    dragging = true;
     begin();
+    drag.begin (*this, e, normValue, travel(), st::ValueDrag::Axis::both);
     repaint();
 }
 
 void DragControl::mouseDrag (const juce::MouseEvent& e)
 {
-    if (! dragging) return;
-    const auto range = param.getNormalisableRange();
-    auto span = travel();
-    if (range.interval >= 0.99f)          // stepped values move at least 9 px per step
-    {
-        const float least = 9.0f * (range.end - range.start) / range.interval;
-        if (span.x > 0.0f) span.x = juce::jmax (span.x, least);
-        span.y = juce::jmax (span.y, least);
-    }
-    const auto d = e.position - last;
-    last = e.position;
-    const float move = (span.x > 0.0f ? d.x / span.x : 0.0f) - d.y / span.y;
-    position = juce::jlimit (0.0f, 1.0f, position + move / (e.mods.isShiftDown() ? 6.0f : 1.0f));
-    set (position);
+    if (! drag.isActive()) return;
+    const float to = drag.move (e);
+    if (! juce::exactlyEqual (drag.getLastStep(), 0.0f)) set (to);
 }
 
-void DragControl::mouseUp (const juce::MouseEvent&)
+void DragControl::mouseUp (const juce::MouseEvent& e)
 {
-    if (! dragging) return;
-    dragging = false;
+    if (! drag.isActive()) return;
     end();
     repaint();
+    drag.end (e);
 }
 
 void DragControl::mouseDoubleClick (const juce::MouseEvent& e)
@@ -94,15 +87,13 @@ void DragControl::mouseDoubleClick (const juce::MouseEvent& e)
 
 void DragControl::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    // sideways wheel movement belongs to the row of cards
-    if (dragging || std::abs (w.deltaX) > std::abs (w.deltaY)) { juce::Component::mouseWheelMove (e, w); return; }
-    if (juce::exactlyEqual (w.deltaY, 0.0f)) return;
-    const auto range = param.getNormalisableRange();
-    float step = w.deltaY * (e.mods.isShiftDown() ? 0.05f : 0.2f) * (w.isReversed ? -1.0f : 1.0f);
-    if (range.interval >= 0.99f) step = (step > 0.0f ? 1.0f : -1.0f) * range.interval / (range.end - range.start);
-    begin();
-    set (normValue + step);
-    end();
+    if (isSwipe (e, w)) { juce::Component::mouseWheelMove (e, w); return; }
+    if (! turnWheel (param, e, w) || partnerParam == nullptr) return;
+    const float plain = param.convertFrom0to1 (param.getValue());
+    partnerParam->beginChangeGesture();
+    partnerParam->setValueNotifyingHost (partnerParam->convertTo0to1 (mirrored ? -plain : plain));
+    partnerParam->endChangeGesture();
+    nameUndoStep();                  // the same step
 }
 
 void DragControl::showEntry()
@@ -201,7 +192,7 @@ void FillSlider::paint (juce::Graphics& g)
     // Only at whole pixel scales, where the picture falls exactly on the pixels; otherwise it would soften the text.
     const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
     if (scale < 1.0f || std::abs (scale - std::round (scale)) > 0.001f) { picture = {}; draw (g); return; }
-    Shown now { label, valueText(), normValue, origin(), scale, colour, getLocalBounds(), (isMouseOver() || dragging) && isEnabled(), dragging, isEnabled(), isTyping(), bipolar };
+    Shown now { label, valueText(), normValue, origin(), scale, colour, getLocalBounds(), (isMouseOver() || isDragging()) && isEnabled(), isDragging(), isEnabled(), isTyping(), bipolar };
     if (picture.isNull() || ! (now == shown))
     {
         picture = juce::Image (juce::Image::ARGB, juce::jmax (1, juce::roundToInt ((float) getWidth() * scale)), juce::jmax (1, juce::roundToInt ((float) getHeight() * scale)), true);
@@ -217,7 +208,7 @@ void FillSlider::paint (juce::Graphics& g)
 void FillSlider::draw (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const bool active = (isMouseOver() || dragging) && isEnabled();
+    const bool active = (isMouseOver() || isDragging()) && isEnabled();
     style::paintLabel (g, label, getLocalBounds().toFloat().withHeight ((float) labelHeight - 2.0f).withTrimmedLeft (1.0f), juce::Justification::centredLeft, active);
 
     const auto r = bar();
@@ -264,7 +255,7 @@ void FillSlider::draw (juce::Graphics& g)
         g.setColour (juce::Colours::white.withAlpha (0.35f));
         g.fillRect (zero - 0.5f, r.getBottom() - 5.5f, 1.0f, 3.5f);
     }
-    paintFieldEdge (g, r, active, dragging);
+    paintFieldEdge (g, r, active, isDragging());
     if (! isTyping()) paintValue (g, valueText(), inside, juce::Justification::centredLeft, isEnabled() ? t.text : t.textFaint);
 }
 
@@ -272,7 +263,7 @@ void FillSlider::draw (juce::Graphics& g)
 void InlineValue::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const bool active = (isMouseOver() || dragging) && isEnabled();
+    const bool active = (isMouseOver() || isDragging()) && isEnabled();
     const auto r = getLocalBounds().toFloat();
     style::paintLabel (g, label, r.withTrimmedLeft (1.0f).withTrimmedBottom (1.0f), juce::Justification::centredLeft, active);
     if (! isTyping())
@@ -290,10 +281,10 @@ void InlineValue::paint (juce::Graphics& g)
 void PillValue::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const bool active = (isMouseOver() || dragging) && isEnabled();
+    const bool active = (isMouseOver() || isDragging()) && isEnabled();
     const auto r = getLocalBounds().toFloat();
     paintFieldBack (g, r, r.getHeight() * 0.5f);
-    paintFieldEdge (g, r, active, dragging, r.getHeight() * 0.5f);
+    paintFieldEdge (g, r, active, isDragging(), r.getHeight() * 0.5f);
     style::paintLabel (g, label, r.withTrimmedLeft (12.0f), juce::Justification::centredLeft, active);
     if (! isTyping())
         paintValue (g, valueText(), r.withTrimmedLeft (40.0f).withTrimmedRight (12.0f), juce::Justification::centredRight, isEnabled() ? t.text : t.textFaint, 12.0f);
@@ -525,12 +516,8 @@ void ChoiceBox::mouseDown (const juce::MouseEvent& e)
 
 void ChoiceBox::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (std::abs (w.deltaX) > std::abs (w.deltaY)) { juce::Component::mouseWheelMove (e, w); return; }
-    wheel += w.deltaY * (w.isReversed ? 1.0f : -1.0f) * 6.0f;
-    if (std::abs (wheel) < 1.0f) return;
-    const int to = juce::jlimit (0, param.getNumSteps() - 1, index() + (wheel > 0.0f ? 1 : -1));
-    wheel = 0.0f;
-    if (to != index()) setNormalisedAsGesture (param.convertTo0to1 ((float) to));
+    if (isSwipe (e, w)) juce::Component::mouseWheelMove (e, w);
+    else wheelTurn.turnBy (param, undo, -st::feel::wheelSteps (e, w));       // up = to the entry above
 }
 
 } // namespace stvox
